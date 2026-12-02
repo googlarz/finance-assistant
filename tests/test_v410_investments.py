@@ -1,4 +1,5 @@
 """v4.1.0: broker CSV -> trades/lots -> holdings -> realized gains and tax estimate."""
+import pytest
 import capital_gains as cg
 import import_router
 import investment_tracker as it
@@ -42,3 +43,11 @@ def test_fifo_gain_and_de_tax(tmp_path, monkeypatch):
     assert abs(est["tax"] - round(max(0, expected - 1000) * 0.25 * 1.055, 2)) < 0.05
     assert cg.estimate_tax(2025, "uk")["tax"] == 0.0  # under the 3,000 exempt amount
     assert cg.estimate_tax(2025, "fr")["tax"] is None
+
+
+@pytest.fixture(autouse=True)
+def _registered_accounts(isolated_finance_dir):
+    """Writes are only allowed into registered accounts."""
+    from account_manager import add_account
+    for account_id in ['depot', 'default']:
+        add_account({"id": account_id, "name": account_id, "type": "checking"})

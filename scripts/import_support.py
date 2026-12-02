@@ -157,3 +157,36 @@ def drop_near_duplicates(rows: list[dict], existing: list[dict],
         else:
             kept.append(row)
     return kept
+
+
+def build_summary(rows: list[dict], account_ids: list[str]) -> dict:
+    """One confirmable overview of what an import would write. Income and
+    expense sums are per currency; transfers are counted, never summed."""
+    from account_manager import get_account
+    from transaction_logger import NON_FLOW_TYPES, is_expense_flow, is_income_flow
+
+    income: dict = {}
+    expenses: dict = {}
+    for r in rows:
+        cur = r.get("currency") or "EUR"
+        amount = abs(float(r.get("amount", 0) or 0))
+        if is_income_flow(r):
+            income[cur] = round(income.get(cur, 0.0) + amount, 2)
+        elif is_expense_flow(r):
+            expenses[cur] = round(expenses.get(cur, 0.0) + amount, 2)
+    transfers = sum(1 for r in rows if r.get("type") in NON_FLOW_TYPES)
+    dates = sorted(str(r.get("date", ""))[:10] for r in rows if r.get("date"))
+    ids = sorted({r.get("account_id") for r in rows if r.get("account_id")}) or list(account_ids)
+    names = ", ".join(f"{(get_account(i) or {}).get('name') or i} ({i})" for i in ids)
+
+    def money(sums: dict) -> str:
+        return ", ".join(f"{v:.2f} {c}" for c, v in sorted(sums.items())) or "0.00"
+
+    first, last = (dates[0], dates[-1]) if dates else (None, None)
+    text = f"Import into {names}: {len(rows)} rows"
+    if rows:
+        text += f", {first} to {last}, income {money(income)}, expenses {money(expenses)}"
+    if transfers:
+        text += f", {transfers} transfer(s)/investment row(s) not counted as income or expenses"
+    return {"accounts": ids, "rows": len(rows), "date_from": first, "date_to": last,
+            "income": income, "expenses": expenses, "transfers": transfers, "text": text + "."}

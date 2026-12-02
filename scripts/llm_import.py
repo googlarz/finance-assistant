@@ -40,6 +40,7 @@ try:
     from finance_storage import get_import_log_path, load_json, save_json
     from transaction_normalizer import normalize_transactions
     from transaction_logger import add_transaction, deduplicate, get_transactions
+    from import_support import build_summary
     from csv_importer import _sanitize_cell
 except ImportError:
     import sys
@@ -47,6 +48,7 @@ except ImportError:
     from finance_storage import get_import_log_path, load_json, save_json
     from transaction_normalizer import normalize_transactions
     from transaction_logger import add_transaction, deduplicate, get_transactions
+    from import_support import build_summary
     from csv_importer import _sanitize_cell
 
 
@@ -154,6 +156,10 @@ def ingest_extracted(
         currency: default currency for rows that don't specify one
         dry_run: True = preview only; False = commit
     """
+    from account_manager import check_import_account
+    error = check_import_account(account_id, dry_run)
+    if error:
+        return {"error": error, "to_import": 0, "imported": 0}
     if not isinstance(rows, list) or not rows:
         return {"error": "No rows to ingest.", "to_import": 0, "imported": 0}
 
@@ -224,6 +230,7 @@ def ingest_extracted(
         "skipped_bad_date": skipped_bad_date,
         "to_import": len(unique),
         "preview": unique[:10],
+        "summary": build_summary(unique, [account_id]),
         "dry_run": dry_run,
     }
 

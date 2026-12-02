@@ -15,19 +15,21 @@ from typing import Optional
 
 try:
     from finance_storage import ensure_subdir, get_import_log_path, load_json, save_json
-    from import_support import drop_near_duplicates, read_text
+    from account_manager import check_import_account
+    from import_support import build_summary, drop_near_duplicates, read_text
     from transaction_logger import add_transaction, deduplicate, get_transactions
 except ImportError:
     import sys
     sys.path.insert(0, os.path.dirname(__file__))
     from finance_storage import ensure_subdir, get_import_log_path, load_json, save_json
-    from import_support import drop_near_duplicates, read_text
+    from account_manager import check_import_account
+    from import_support import build_summary, drop_near_duplicates, read_text
     from transaction_logger import add_transaction, deduplicate, get_transactions
 
 
 def _preserve_original(file_path: str) -> str:
     """
-    Copy file to ~/.finance/originals/ with a timestamp prefix.
+    Copy file to the project .finance/originals/ with a timestamp prefix.
 
     Naming: YYYY-MM-DD_HH-MM-SS_<original_filename>
     Ensures repeated imports of the same file never overwrite each other.
@@ -152,7 +154,7 @@ def import_file(
     """Import transactions from a file. Returns preview or import result.
 
     Args:
-        keep_original: Copy the source file to ~/.finance/originals/ when
+        keep_original: Copy the source file to the project .finance/originals/ when
             committing (default True; dry runs never copy). The copy is timestamped so repeated imports
             of the same file never overwrite each other. Set to False to skip.
         route_by_account: For multi-account-capable formats (Mint/Monarch/YNAB),
@@ -174,10 +176,18 @@ def import_file(
     except OSError as exc:
         return {"error": f"Cannot access file: {exc}", "file": file_path}
 
-    # Preserve the original before any parsing so we always have the raw source
-    original_saved = _preserve_original(file_path) if keep_original and not dry_run else ""
-
     fmt = format_hint or detect_format(file_path)
+    # Routed imports may not need the fallback account; they are checked per row below.
+    routed = route_by_account and fmt == "csv"
+    if not routed:
+        error = check_import_account(account_id, dry_run)
+        if error:
+            return {"error": error, "file": file_path}
+
+    # Preserve the original before any parsing so we always have the raw source
+    keep = keep_original and not dry_run
+    original_saved = _preserve_original(file_path) if keep and not routed else ""
+
     # For CSV, normalize_transactions() needs the SPECIFIC bank format (e.g.
     # "monarch"), not the generic container format ("csv") — Tier 1 transfer
     # detection (#8) looks up TRANSFER_CATEGORIES by this exact name.
@@ -249,6 +259,9 @@ def import_file(
             "duplicates_removed": 0,
             "to_import": 1,
             "preview": [txn],
+            "summary": build_summary(
+                [{**txn, "type": txn.get("type", "expense"), "currency": txn.get("currency", currency),
+                  "account_id": account_id}], [account_id]),
             "dry_run": dry_run,
             "scan_confidence": txn.get("scan_result", {}).get("confidence", "low"),
             "original_saved": original_saved,
@@ -288,6 +301,10 @@ def import_file(
     # the parser doesn't cover). Fall back to LLM extraction rather than silently
     # importing zero transactions.
     if not normalized:
+        if routed:
+            error = check_import_account(account_id, dry_run)
+            if error:
+                return {"error": error, "file": file_path}
         from llm_import import prepare_extraction_request
         req = prepare_extraction_request(file_path, account_id, currency)
         req["original_saved"] = original_saved
@@ -297,6 +314,13 @@ def import_file(
     unmapped_accounts: list[str] = []
     if route_by_account:
         unmapped_accounts = _resolve_source_accounts(normalized, account_id)
+    if routed:
+        for target in sorted({t.get("account_id", account_id) for t in normalized}) or [account_id]:
+            error = check_import_account(target, dry_run)
+            if error:
+                return {"error": error, "file": file_path, "unmapped_accounts": unmapped_accounts}
+        if keep:
+            original_saved = _preserve_original(file_path)
 
     # Deduplicate against existing, grouped by the account each row will
     # actually land in (identical to the old single-account behavior when
@@ -362,6 +386,7 @@ def import_file(
         "skipped_bad_date": len(bad_date_rows),
         "to_import": len(unique),
         "preview": unique[:10],
+        "summary": build_summary(unique, [account_id]),
         "dry_run": dry_run,
         "original_saved": original_saved,
     }

@@ -127,6 +127,107 @@ def get_account(account_id: str) -> Optional[dict]:
     return None
 
 
+# Dry-run-only id: the inbox scanner counts rows before an account is chosen.
+PREVIEW_ACCOUNT = "__preview__"
+
+
+class UnknownAccountError(ValueError):
+    """Raised before any write that targets an unregistered account id."""
+
+
+def _registered() -> list[dict]:
+    """Union of both stores: a SQLite db created after the JSON accounts doesn't list them."""
+    by_id = {a["id"]: a for a in _load_accounts() + list_accounts() if a.get("id")}
+    return list(by_id.values())
+
+
+def unknown_account_message(account_id: Optional[str] = None) -> str:
+    accounts = _registered()
+    if accounts:
+        known = "Registered accounts: " + ", ".join(
+            f"{a['id']} ({a.get('name') or a['id']})" for a in accounts) + ". Use one of these ids, or create"
+    else:
+        known = "No accounts are registered yet. Create"
+    problem = f"Unknown account '{account_id}'" if account_id else "No account was specified"
+    return (f"{problem}: nothing was written. {known} the account first "
+            "(MCP tool add_account, account_manager.add_account({'id': ..., 'name': ..., 'type': ...}), "
+            "or say 'add account <name>').")
+
+
+def _legacy_default_transaction() -> Optional[dict]:
+    """A transaction already booked on "default" — releases before the account
+    guard allowed writing there without registering it."""
+    from finance_storage import get_finance_dir
+    folder = get_finance_dir() / "accounts" / "transactions"  # no mkdir: dry runs read this
+    for path in sorted(folder.glob("default_*.json"), reverse=True):
+        if re.fullmatch(r"default_\d{4}\.json", path.name):
+            data = load_json(path, default={})
+            if isinstance(data, dict) and data.get("transactions"):
+                return data["transactions"][-1]
+    if _db_available():
+        try:
+            from db import get_conn
+            with get_conn() as conn:
+                row = conn.execute(
+                    "SELECT currency FROM transactions WHERE account_id = 'default' "
+                    "ORDER BY date DESC LIMIT 1").fetchone()
+            if row:
+                return dict(row)
+        except Exception:
+            pass
+    return None
+
+
+def _account_usable(account_id: Optional[str], register: bool = True) -> bool:
+    """True if writes may target account_id. Registers "default" for upgraders
+    who already have transactions on it (only reports it if register=False)."""
+    if not account_id:
+        return False
+    if get_account(account_id):
+        return True
+    if account_id != "default":
+        return False
+    legacy = _legacy_default_transaction()
+    if legacy is None:
+        return False
+    if register:
+        add_account({"id": "default", "name": "Default", "type": "checking",
+                     "currency": legacy.get("currency") or "EUR"})
+    return True
+
+
+def require_account(account_id: str) -> None:
+    if not _account_usable(account_id):
+        raise UnknownAccountError(unknown_account_message(account_id))
+
+
+def check_import_account(account_id: str, dry_run: bool) -> Optional[str]:
+    """Error message if an import may not target account_id, else None."""
+    from finance_storage import assert_writable, is_data_encrypted
+    if is_data_encrypted():  # the account list is unreadable; report that, not "unknown"
+        if not dry_run:
+            assert_writable()
+        return None
+    if (dry_run and account_id == PREVIEW_ACCOUNT) or _account_usable(account_id, register=not dry_run):
+        return None
+    return unknown_account_message(account_id)
+
+
+def resolve_account_id(account_id: Optional[str] = None, register: bool = True) -> str:
+    """For callers that may omit the account: an omitted id means "default" if
+    registered (or holding transactions), else the only registered account.
+    Explicit ids must exist. Previews pass register=False so nothing is written."""
+    if not account_id:
+        if _account_usable("default", register):
+            return "default"
+        accounts = _registered()
+        if len(accounts) == 1:
+            return accounts[0]["id"]
+    if not _account_usable(account_id, register):
+        raise UnknownAccountError(unknown_account_message(account_id))
+    return account_id
+
+
 def add_account(account_data: dict) -> dict:
     accounts = _load_accounts()
     new = dict(ACCOUNT_SCHEMA)

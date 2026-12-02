@@ -1,4 +1,5 @@
 """Tests for the LLM-native import fallback."""
+import pytest
 import os
 import tempfile
 
@@ -113,3 +114,11 @@ def test_unknown_format_routes_to_llm_fallback(isolated_finance_dir):
         assert "schema" in result
     finally:
         os.unlink(path)
+
+
+@pytest.fixture(autouse=True)
+def _registered_accounts(isolated_finance_dir):
+    """Writes are only allowed into registered accounts."""
+    from account_manager import add_account
+    for account_id in ['checking']:
+        add_account({"id": account_id, "name": account_id, "type": "checking"})

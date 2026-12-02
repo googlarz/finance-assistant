@@ -45,7 +45,20 @@ export_all_data(passphrase="MyStr0ng!Passphrase")
 export_all_data()
 ```
 
-The encrypted export uses the same Fernet key derivation as individual file encryption. The passphrase is never stored anywhere. The `--backup` command (in `backup.py`) produces a single encrypted `.tar.gz` of the whole `.finance/` directory, optionally to iCloud.
+The encrypted export uses the same Fernet key derivation as individual file encryption. The passphrase is never stored anywhere. The `--backup` command (in `backup.py`) produces a single encrypted `.tar.gz` of the whole `.finance/` directory, to `~/Documents` by default (`--to icloud` or `--to <path>` to change it). The passphrase comes from `FINANCE_PASSPHRASE`, otherwise a terminal prompt. Restore with `--backup-restore <path>`.
+
+## Deleting data
+
+- "Delete my profile" (`profile_manager.delete_profile()`) removes the profile only.
+- `python3 skill.py --wipe-all` lists everything a full wipe removes, including `~/.finance/inbox`, and deletes nothing. `--confirm` deletes; `--backup-first` backs up before deleting and reads the backup back first; it covers `.finance/` only, so it excludes the inbox (`~/.finance/inbox`) and the audit log, which the wipe also removes. The preview names the project directory and labels files "shared by all projects"; with no project `.finance/` the wipe refuses unless `--shared-only` is given.
+
+## MCP server writes
+
+The MCP server is not read-only. These tools write to `.finance/`: `commit_import`, `add_account`, `add_transaction`, `assert_balance`, `set_category_rule`, `remove_category_rule`, `apply_category_rules` (preview unless `dry_run=False`), `set_transaction_category`, `onboard_step`.
+
+## Account numbers
+
+Imported statements are copied unmodified to `.finance/originals/` (`keep_original=False` skips this), so they and transaction descriptions can contain IBANs or account numbers. Bank sync keeps only the last 4 digits of an IBAN.
 
 ## All Security Controls
 
@@ -81,7 +94,7 @@ skill.py (session start)
 
 The privacy statement is shown once:
 
-> *Your data lives on your machine in `.finance/` — nothing is uploaded (a few opt-in price/rate lookups send only tickers or currency codes). You can encrypt it, export it, or delete it completely at any time. I never store bank credentials, card numbers, IBANs, or government IDs.*
+> *Your data lives on your machine in `.finance/` — nothing is uploaded (a few opt-in price/rate lookups send only tickers or currency codes). You can encrypt it, export it, or delete it completely at any time. I never ask for bank passwords, card numbers, or government IDs; statements you import are kept as copies and can contain account numbers such as IBANs.*
 
 ## Threat Model
 
@@ -117,7 +130,7 @@ export FINANCE_PASSPHRASE='your long passphrase'
 | `api.frankfurter.app` | exchange-rate sync (`currency.sync_exchange_rates`) | base currency code | daily FX rates |
 | `query1.finance.yahoo.com` | stock price sync (`price_sync`) | ticker symbols | quotes |
 | `api.coingecko.com` | crypto price sync (`price_sync`) | coin ids | quotes |
-| `bankaccountdata.gocardless.com` | bank sync (`bank_sync`, needs your GoCardless credentials) | your credentials, chosen institution | account/transaction data from your bank |
+| `bankaccountdata.gocardless.com` | bank sync (`bank_sync`; existing GoCardless accounts only, new signups are closed) | your credentials, chosen institution | account/transaction data from your bank |
 | `cdn.jsdelivr.net` | opening a generated dashboard in a browser | (browser fetch of pinned, SRI-verified Chart.js) | JavaScript |
 
 Nothing else opens a socket. Verify: `grep -rn "urlopen\|requests\." scripts/`.

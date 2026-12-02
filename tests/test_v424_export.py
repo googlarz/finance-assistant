@@ -1,4 +1,5 @@
 """Tests for scripts/export_data.py (v4.2.4)."""
+import pytest
 import csv
 import sys
 
@@ -62,3 +63,11 @@ def test_capital_gains_csv_header(isolated_finance_dir):
     res = export_data.export_capital_gains_csv(2024)
     assert res["rows"] == 0
     assert open(res["path"], encoding="utf-8-sig").readline().strip().startswith("symbol,sell_date")
+
+
+@pytest.fixture(autouse=True)
+def _registered_accounts(isolated_finance_dir):
+    """Writes are only allowed into registered accounts."""
+    from account_manager import add_account
+    for account_id in ['default']:
+        add_account({"id": account_id, "name": account_id, "type": "checking"})

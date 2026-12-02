@@ -135,10 +135,30 @@ def trade_id(account_id: str, t: dict) -> str:
     return hashlib.sha1(key.encode()).hexdigest()[:16]
 
 
+def _summary(trades: list[dict], account_id: str) -> dict:
+    """Trades are neither income nor expenses, so buys and sells are summed instead."""
+    sums = {"buy": {}, "sell": {}}
+    for t in trades:
+        side = sums[t["side"]]
+        side[t["currency"]] = round(side.get(t["currency"], 0.0) + t["quantity"] * t["price"], 2)
+    dates = sorted(t["date"] for t in trades)
+    first, last = (dates[0], dates[-1]) if dates else (None, None)
+    text = f"Import into {account_id}: {len(trades)} trades"
+    if trades:
+        money = {k: ", ".join(f"{v:.2f} {c}" for c, v in sorted(s.items())) or "0.00" for k, s in sums.items()}
+        text += f", {first} to {last}, buys {money['buy']}, sells {money['sell']}"
+    return {"accounts": [account_id], "rows": len(trades), "date_from": first, "date_to": last,
+            "buys": sums["buy"], "sells": sums["sell"], "text": text + "."}
+
+
 def import_broker_csv(file_path: str, account_id: str = "default", currency: str = "EUR",
                       dry_run: bool = True) -> dict:
     import os
     from investment_tracker import get_trades, record_trade
+    from account_manager import check_import_account
+    error = check_import_account(account_id, dry_run)
+    if error:
+        return {"error": error, "file": file_path}
     trades, skipped = parse_broker_csv(file_path, currency)
     have = {t["id"] for t in get_trades()}
     new = [dict(t, id=trade_id(account_id, t), account_id=account_id) for t in trades]
@@ -154,6 +174,7 @@ def import_broker_csv(file_path: str, account_id: str = "default", currency: str
         "rows_skipped": len(skipped),
         "skipped_detail": skipped[:10],
         "preview": fresh[:5],
+        "summary": _summary(fresh, account_id),
         "dry_run": dry_run,
     }
     if not dry_run:

@@ -154,25 +154,25 @@ On first boot after upgrading to v3.0, `skill.py` automatically migrates all exi
 
 | Format | Banks / Sources |
 |--------|----------------|
-| CSV (auto-detected by header fingerprint) | **14 formats** — 🇩🇪 DKB, ING, Sparkasse, Commerzbank, N26 · 🇺🇸 Chase, Bank of America, Wells Fargo, Capital One · 🌍 Wise, Revolut · 📊 Mint, Monarch, YNAB · plus a generic fallback |
+| CSV (auto-detected by header fingerprint) | **36 formats**, including — 🇩🇪 DKB, ING, Sparkasse, Commerzbank, N26 · 🇺🇸 Chase, Bank of America, Wells Fargo, Capital One · 🌍 Wise, Revolut · 📊 Mint, Monarch, YNAB · plus a generic fallback |
 | MT940 | Any German bank (SWIFT standard) |
 | OFX / QFX | Most German brokers, international banks |
 | PDF | Statement parsing for supported layouts |
 | Image (receipt) | Photo → transaction via receipt scanner |
 | **Anything else** | **No parser? Claude reads it.** Unusual bank, foreign layout, copy-pasted table, scanned PDF, screenshot — the LLM extracts the transactions directly, then they run through the *same* sanitize → categorize → dedupe → preview pipeline. |
 
-> **Why "anything else" works:** this is an LLM-native product, not a pile of regex parsers. The 14 bundled formats are a fast path; when none match, Finance Assistant doesn't fail — it hands the raw content to Claude (the session you're already in) to extract. Nothing extra leaves your machine, and LLM-extracted rows get no special trust: same deduplication, same CSV-injection sanitization, same confirm-before-commit flow as a built-in parser.
+> **Why "anything else" works:** this is an LLM-native product, not a pile of regex parsers. The 36 bundled CSV formats are a fast path; when none match, Finance Assistant doesn't fail — it hands the raw content to Claude (the session you're already in) to extract. Nothing extra leaves your machine, and LLM-extracted rows get no special trust: same deduplication, same CSV-injection sanitization, same confirm-before-commit flow as a built-in parser.
 
 ### Import Flow
 
 1. **Detect format** — header fingerprinting identifies the bank automatically
-2. **Preserve original** — source file is copied to `~/.finance/originals/YYYY-MM-DD_HH-MM-SS_<filename>` before any parsing. You always have the raw file, regardless of what happens next. Pass `keep_original=False` to skip.
+2. **Preserve original** — source file is copied to `.finance/originals/YYYY-MM-DD_HH-MM-SS_<filename>` before any parsing. You always have the raw file, regardless of what happens next. Pass `keep_original=False` to skip.
 3. **Parse** — extract date, amount, payee, description
 4. **Preview** — show first 10 transactions for review
 5. **Confirm** — user approves before any data is written
 6. **Auto-categorize** — keyword + payee rules assign categories
 7. **Deduplicate** — exact-match deduplication against existing transactions
-8. **Update** — account balance and budget actuals refreshed
+8. **Update** — budget actuals are recomputed for the affected months; account balances are not changed by imports (set them with `update_balance`)
 
 ### Auto-Categorization
 
@@ -182,9 +182,9 @@ On first boot after upgrading to v3.0, `skill.py` automatically migrates all exi
 
 If you're writing a new format parser or touching multi-account/transfer handling, read this first.
 
-**Default is still one file = one account.** `import_file(file_path, account_id, ...)` stamps every row with the single `account_id` you pass, unless you opt in to per-row routing (below). This applies to the 14 known-format parsers, the generic CSV fallback, and the LLM-extraction path.
+**Default is still one file = one account.** `import_file(file_path, account_id, ...)` stamps every row with the single `account_id` you pass, unless you opt in to per-row routing (below). This applies to the 36 known-format parsers, the generic CSV fallback, and the LLM-extraction path.
 
-**Multi-account exports (`route_by_account=True`)** ([#8](https://github.com/googlarz/finance-assistant/issues/8)). Three of the 14 bundled formats carry a per-row account field — Mint (`Account Name`), Monarch (`Account`), YNAB (`Account`). Pass `route_by_account=True` and `import_file()` resolves each row's account name against existing Finance Assistant accounts (case-insensitive exact match on `name`) and imports it there instead of the single passed-in `account_id`. Names that don't resolve fall back to `account_id` and are listed in `result["unmapped_accounts"]` — SKILL.md hard-stops on that field the same way it does on `multi_account_warning`, so the caller decides (create the account / map it / accept the fallback) instead of it happening silently. Without the flag, behavior is unchanged from before #8.
+**Multi-account exports (`route_by_account=True`)** ([#8](https://github.com/googlarz/finance-assistant/issues/8)). Three of the 36 bundled formats carry a per-row account field — Mint (`Account Name`), Monarch (`Account`), YNAB (`Account`). Pass `route_by_account=True` and `import_file()` resolves each row's account name against existing Finance Assistant accounts (case-insensitive exact match on `name`) and imports it there instead of the single passed-in `account_id`. Names that don't resolve fall back to `account_id` and are listed in `result["unmapped_accounts"]` — SKILL.md hard-stops on that field the same way it does on `multi_account_warning`, so the caller decides (create the account / map it / accept the fallback) instead of it happening silently. Without the flag, behavior is unchanged from before #8.
 
 **Transfer detection is tiered, not a single heuristic** ([#7](https://github.com/googlarz/finance-assistant/issues/7), [#8](https://github.com/googlarz/finance-assistant/issues/8)):
 - **Tier 1 — category/structural signal, at import time.** `csv_importer.TRANSFER_CATEGORIES` maps known transfer-ish category strings per source format (Monarch `Transfer`/`Credit Card Payment`/`Balance Adjustments`; Mint `Transfer`/`Credit Card Payment`) and YNAB's `Transfer : <Account>` payee convention. `transaction_normalizer.normalize_transactions()` types a matching row `transfer` directly — this is what makes `type` correct enough for the engines fixed in #7 to actually exclude it from income/spending.
@@ -268,7 +268,7 @@ If you're writing a new format parser or touching multi-account/transfer handlin
 | Module | Purpose |
 |--------|---------|
 | `import_router.py` | Format detection and routing |
-| `csv_importer.py` | 14 bank formats (DKB, ING, Sparkasse, Commerzbank, N26, Chase, BofA, Wells Fargo, Capital One, Wise, Revolut, Mint, Monarch, YNAB) + currency-symbol-aware parsing + generic fallback |
+| `csv_importer.py` | 36 bank formats (incl. DKB, ING, Sparkasse, Commerzbank, N26, Chase, BofA, Wells Fargo, Capital One, Wise, Revolut, Mint, Monarch, YNAB) + currency-symbol-aware parsing + generic fallback |
 | `mt940_importer.py` | SWIFT MT940 with graceful fallback if library not installed |
 | `ofx_importer.py` | OFX/QFX with normalized date parsing |
 | `transaction_normalizer.py` | Auto-categorize, deduplicate, normalize amounts |
@@ -305,7 +305,7 @@ If you're writing a new format parser or touching multi-account/transfer handlin
 ```bash
 # Full suite (main + locales + official validation)
 python3 -m pytest tests/ locales/tests/ locales/validation/ -q
-# 1,630 tests — all modules, all locales, all official tax authority cases
+# 2,014 tests — all modules, all locales, all official tax authority cases
 
 python3 -m pytest tests/ -v                    # main skill only
 python3 -m pytest locales/tests/ -v            # locale tax tests

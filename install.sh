@@ -27,9 +27,25 @@ if [ -z "$(ls -A "$DEST/locales" 2>/dev/null)" ]; then
   echo "Warning: locales/ is empty. Run: git -C \"$DEST\" submodule update --init" >&2
 fi
 
-"$PY" -m pip install --quiet -r "$DEST/requirements.txt"
+# Own virtualenv: works where system Python refuses pip (externally-managed-environment).
+VENV="$DEST/.venv"
+VPY="$VENV/bin/python"
+CREATED_VENV=0
+if ! "$VPY" -m pip --version >/dev/null 2>&1; then
+  CREATED_VENV=1
+  "$PY" -m venv --clear "$VENV" \
+    || { rm -rf "$VENV"; echo "Could not create a virtualenv (on Debian/Ubuntu: apt install python3-venv)" >&2; exit 1; }
+fi
+if ! "$VPY" -m pip install --quiet -r "$DEST/requirements.txt"; then
+  # a half-installed venv would be picked up by skill.py and fail confusingly
+  [ "$CREATED_VENV" = 1 ] && rm -rf "$VENV"
+  echo "Installing dependencies failed; check your network and re-run." >&2
+  exit 1
+fi
 echo
-"$PY" "$DEST/skill.py" --doctor || { echo "Doctor reported problems — see above." >&2; exit 1; }
+"$VPY" "$DEST/skill.py" --doctor || { echo "Doctor reported problems — see above." >&2; exit 1; }
 echo
-echo 'Windows: use WSL, or run natively with: py -3 skill.py --doctor'
+echo "Dependencies are in $VENV; 'python3 skill.py' switches to it automatically."
+echo "Optional MCP server (Python 3.10+): \"$VPY\" -m pip install 'mcp>=2.0.0'  (then use $VPY as the MCP command)"
+echo 'Windows: use WSL, or run natively with: py -3 skill.py --doctor (after: py -3 -m pip install -r requirements.txt)'
 echo 'Done. Start a new Claude Code session and ask: "What is my financial health?"'

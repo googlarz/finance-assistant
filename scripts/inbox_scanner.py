@@ -98,14 +98,21 @@ def _preview_file(file_path: Path) -> dict:
                 "duplicates_removed": 0,
                 "account": result.get("account_id", ""),
             }
+        if result.get("error"):
+            return {"importable": False, "error": result["error"]}
+        summary = result.get("summary") or {}
+        date_range = (f"{summary['date_from']} to {summary['date_to']}"
+                      if summary.get("date_from") else "")
         return {
             "importable": True,
             "format": result.get("format", "unknown"),
             "transaction_count": result.get("to_import", result.get("total_normalized", 0)),
             "total_parsed": result.get("total_parsed", 0),
             "duplicates_removed": result.get("duplicates_removed", 0),
-            "date_range": result.get("date_range", ""),
-            "account": result.get("account_id", ""),
+            "date_range": date_range,
+            "income": summary.get("income", {}),
+            "expenses": summary.get("expenses", {}),
+            "account": "",  # not chosen yet
         }
     except Exception as exc:
         return {"importable": False, "error": str(exc)}
@@ -134,6 +141,8 @@ def _do_import(file_path: Path, account_id: str = "") -> dict:
                 }
             account_id = accounts[0]["id"]
         result = import_file(str(file_path), account_id=account_id, dry_run=False)
+        if result.get("error"):
+            return {"success": False, **result}
         return {
             "success": True,
             "imported": result.get("imported", 0),

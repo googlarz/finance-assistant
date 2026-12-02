@@ -246,3 +246,11 @@ def test_import_skips_bad_date_rows(isolated_finance_dir, tmp_path):
     r = import_file(str(f), "default", dry_run=False)
     assert r.get("imported", 0) <= 1
     assert "error" not in r
+
+
+@pytest.fixture(autouse=True)
+def _registered_accounts(isolated_finance_dir):
+    """Writes are only allowed into registered accounts."""
+    from account_manager import add_account
+    for account_id in ['default']:
+        add_account({"id": account_id, "name": account_id, "type": "checking"})

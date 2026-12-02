@@ -1,4 +1,5 @@
 """Tests for transaction_logger.py."""
+import pytest
 from transaction_logger import (
     add_transaction, get_transactions, get_totals,
     get_summary_display, auto_categorize, deduplicate,
@@ -262,3 +263,11 @@ def test_delete_import_removes_only_that_imports_rows(isolated_finance_dir):
 
     remaining = {t["description"] for t in get_transactions(account_id="chk", year=2026)}
     assert remaining == {"From import B", "Manual entry"}
+
+
+@pytest.fixture(autouse=True)
+def _registered_accounts(isolated_finance_dir):
+    """Writes are only allowed into registered accounts."""
+    from account_manager import add_account
+    for account_id in ['default', 'chk', 'alice-chk']:
+        add_account({"id": account_id, "name": account_id, "type": "checking"})

@@ -22,13 +22,13 @@ except ImportError:
 try:
     from finance_storage import ensure_subdir, load_json, save_json, get_finance_dir
     from data_safety import encrypt_file, decrypt_file, _derive_fernet_key, _CRYPTO_AVAILABLE
-    from transaction_logger import add_transaction
+    from transaction_logger import add_transaction, is_own_transfer
 except ImportError:
     import sys
     sys.path.insert(0, os.path.dirname(__file__))
     from finance_storage import ensure_subdir, load_json, save_json, get_finance_dir
     from data_safety import encrypt_file, decrypt_file, _derive_fernet_key, _CRYPTO_AVAILABLE
-    from transaction_logger import add_transaction
+    from transaction_logger import add_transaction, is_own_transfer
 
 
 GOCARDLESS_BASE = "https://bankaccountdata.gocardless.com/api/v2"
@@ -523,6 +523,11 @@ def sync_account(
     Deduplicates by transaction_id (stored in import log).
     Returns {"new_transactions": int, "skipped_duplicates": int, "account": str}.
     """
+    from account_manager import check_import_account
+    error = check_import_account(fa_account_id, dry_run=False)
+    if error:
+        return {"error": error, "new_transactions": 0, "skipped_duplicates": 0, "account": fa_account_id}
+
     date_from = (datetime.now() - timedelta(days=days_back)).strftime("%Y-%m-%d")
     date_to = datetime.now().strftime("%Y-%m-%d")
 
@@ -546,18 +551,22 @@ def sync_account(
         txn_type = "income" if amount > 0 else "expense"
         description = txn["description"] or txn.get("creditor_name") or txn.get("debtor_name") or "Bank transaction"
 
+        payee = txn.get("creditor_name") or txn.get("debtor_name") or ""
+        if is_own_transfer(description, payee):
+            txn_type = "transfer"
+
         try:
             add_transaction(
                 date=txn["date"],
                 type=txn_type,
-                amount=abs(amount),
-                category="other_income" if txn_type == "income" else "other_expense",
+                amount=amount if txn_type == "transfer" else abs(amount),  # transfers keep their sign
+                category="other_income" if amount > 0 else "other_expense",
                 description=description,
                 account_id=fa_account_id,
                 currency=txn.get("currency", "EUR"),
                 import_source="gocardless",
                 import_ref=txn_id,
-                payee=txn.get("creditor_name") or txn.get("debtor_name") or "",
+                payee=payee,
             )
         except ValueError:
             skipped += 1
@@ -600,7 +609,10 @@ def sync_all(days_back: int = 90) -> dict:
         label = acct.get("institution", gc_id)
         try:
             result = sync_account(gc_id, fa_id, days_back=days_back)
-            results[label] = result
+            if result.get("error"):
+                errors[label] = result["error"]
+            else:
+                results[label] = result
         except Exception as e:
             errors[label] = str(e)
 

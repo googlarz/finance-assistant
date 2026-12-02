@@ -208,16 +208,17 @@ def get_ambient_snapshot(profile: dict) -> str:
     # Budget overspend
     today = date.today()
     try:
-        from finance_storage import get_finance_dir
-        budget_path = get_finance_dir() / "budgets" / f"{today.year}-{today.month:02d}.json"
-        budget = load_json(budget_path)
+        from budget_engine import get_budget
+        budget = get_budget(today.year, today.month)
         if budget:
             limits = budget.get("category_limits", {})
             actuals = budget.get("actuals", {})
-            overspent = [
-                cat for cat, limit in limits.items()
-                if float(actuals.get(cat, 0) or 0) > float(limit or 0)
-            ]
+
+            def spent(cat):
+                value = actuals.get(cat) or 0
+                return float(value.get("spent", 0) if isinstance(value, dict) else value)
+
+            overspent = [cat for cat, limit in limits.items() if spent(cat) > float(limit or 0)]
             if overspent:
                 parts.append(f"Over budget: {', '.join(overspent[:3])}")
     except Exception:

@@ -177,3 +177,11 @@ def test_dedup_keeps_identical_rows_within_one_file():
     assert len(deduplicate(list(rows), [])) == 2
     stored = [{"date": "2025-01-01", "amount": -5.0, "description": "Coffee"}]
     assert len(deduplicate(list(rows), stored)) == 1
+
+
+@pytest.fixture(autouse=True)
+def _registered_accounts(isolated_finance_dir):
+    """Writes are only allowed into registered accounts."""
+    from account_manager import add_account
+    for account_id in ['default', 'acc']:
+        add_account({"id": account_id, "name": account_id, "type": "checking"})

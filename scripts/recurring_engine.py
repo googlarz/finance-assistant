@@ -103,14 +103,19 @@ def add_recurring(
     amount: float,
     category: str,
     frequency: str = "monthly",
-    account_id: str = "default",
+    account_id: Optional[str] = None,
     currency: str = "EUR",
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
     day_of_month: Optional[int] = None,
     **kwargs,
 ) -> dict:
-    """Add a recurring transaction rule."""
+    """Add a recurring transaction rule. account_id defaults as in the MCP tools:
+    "default" if registered, else the only account. Unknown ids are rejected."""
+    from account_manager import resolve_account_id
+    from finance_storage import assert_writable
+    assert_writable()
+    account_id = resolve_account_id(account_id)
     items = _load_recurrings()
     item = {
         "id": str(uuid.uuid4())[:8],

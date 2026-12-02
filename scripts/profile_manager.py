@@ -15,14 +15,14 @@ from typing import Optional
 try:
     from finance_storage import (
         get_profile_path, load_json, save_json,
-        has_legacy_data, get_legacy_taxde_dir,
+        has_legacy_data, get_legacy_taxde_dir, assert_writable,
     )
 except ImportError:
     import sys
     sys.path.insert(0, os.path.dirname(__file__))
     from finance_storage import (
         get_profile_path, load_json, save_json,
-        has_legacy_data, get_legacy_taxde_dir,
+        has_legacy_data, get_legacy_taxde_dir, assert_writable,
     )
 
 
@@ -303,22 +303,25 @@ def add_filing_year(filing_data: dict) -> dict:
 
 
 def delete_profile() -> bool:
-    try:
-        from finance_storage import get_finance_dir
-        from data_safety import delete_all_data, get_data_inventory
-        # Only consider it a real deletion if there is actual data present
-        inventory = get_data_inventory()
-        if inventory.get("status") == "no_data" or inventory.get("total_files", 0) == 0:
-            return False
-        result = delete_all_data(confirm=True)
-        return result.get("action") == "deleted"
-    except ImportError:
-        # fallback: just delete the profile file
-        path = get_profile_path()
+    """Delete ONLY the profile. Accounts, transactions, original statements and
+    the audit log stay; data_safety.delete_all_data() is the full wipe.
+
+    Includes the legacy TaxDE profile file, which get_profile() would otherwise
+    migrate straight back. Returns False if there was no profile. Raises
+    DataEncryptedError ("decrypt first") while the data is encrypted.
+    """
+    assert_writable(get_profile_path())
+    deleted = False
+    for path in (get_profile_path(), get_legacy_taxde_dir() / "taxde_profile.json"):
         if path.exists():
             path.unlink()
-            return True
-        return False
+            deleted = True
+
+    from db import get_conn, is_initialized  # SQLite holds a migrated copy
+    if is_initialized():
+        with get_conn() as conn:
+            deleted = conn.execute("DELETE FROM profile").rowcount > 0 or deleted
+    return deleted
 
 
 def display_profile(compact: bool = False) -> str:

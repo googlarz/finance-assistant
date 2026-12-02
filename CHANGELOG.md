@@ -1,5 +1,30 @@
 # Changelog
 
+## v4.4.0 — 2026-12-02
+
+### Changed (breaking)
+- **Writes need a registered account.** `add_transaction`, imports, bank sync and `add_recurring` refuse an unknown `account_id` and write nothing; the error lists the registered accounts. Upgraders: an account called `default` that already holds transactions is registered automatically on the first write (never otherwise). `add_recurring` without `account_id` now uses `default` if registered, else the only account, else fails with a clear error (it used to book to an unregistered `default`).
+
+### Changed
+- **Profile-only delete.** `delete_profile()` removes only the profile (and its SQLite copy and the legacy TaxDE file); accounts, transactions, originals and the audit log stay. While data is encrypted it raises a "decrypt first" error instead of deleting.
+- **`skill.py --wipe-all` is the full wipe.** It lists everything first and deletes only with `--confirm`. The preview and result name the project directory and label files outside it (`~/.finance/inbox`, logs, dashboards, audit log) as shared by all projects. With no project `.finance/` it refuses unless `--shared-only` is added, and then never claims all data was deleted. `--backup-first` reads the backup back (decrypt, every file present) before deleting anything, and says when `FINANCE_PASSPHRASE` was used. The backup covers `.finance/` only (not the inbox or audit log).
+- **`FINANCE_PASSPHRASE`** is read by `--backup`, `--backup-restore`, encrypt and decrypt, so they work without a terminal; weak passphrases are rejected without echoing them.
+- **Budget actuals are recomputed** after a manual `add_transaction` and after each import, for every budget covering the affected months.
+- **Own-account transfer detection** is stricter: text such as "Umbuchung Tagesgeld", "Transfer to savings" or "Internal transfer" is typed `transfer`, but only if nothing but digits or an account mask follows the account word. "Umbuchung Tagesgeldkonto von Max Mustermann", "Transfer to Isa Yilmaz rent" and "Internal transfer fee" stay normal payments. Bank sync keeps the sign of transfer amounts.
+- **Category keywords match whole words** ("Kommunikation GmbH" is no longer telecom); long unambiguous words and brand names still match inside compounds ("Hausratversicherung").
+- `--wipe-demo` tells you when removed net worth snapshots also included your real accounts (they are derived and can be rebuilt by a backfill).
+
+### Fixed
+- `skill.py` re-execs into `.venv` only if it has a `pyvenv.cfg` and only once (no loop with a broken venv); `install.sh` removes a venv it just created if installing the requirements fails.
+- `install.sh` installs into its own `.venv` (works with externally-managed Python); `skill.py` switches to it automatically.
+- `--doctor` reports missing `cryptography`/`requests` and a missing or empty `locales/` as errors.
+- FIRE result states the chance of reaching FIRE within the 50-year horizon and the median year.
+- MCP tool-registration test covers the four category-rule tools.
+
+### Documentation
+- MCP server is not read-only (write tools listed); imported originals can contain IBANs; imports do not change account balances; the inbox watcher previews only; every import needs the summary and one yes.
+- Documented profile-only delete vs `--wipe-all`, backup/restore defaults, accounts required before writes, and that GoCardless bank sync works only for existing accounts.
+
 ## v4.3.0 — 2026-11-25
 
 ### Added

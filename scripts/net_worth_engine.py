@@ -116,6 +116,10 @@ def take_snapshot() -> dict:
     """Take a point-in-time net worth snapshot and persist it."""
     nw = calculate_net_worth()
     today = date.today().isoformat()
+    from demo_data import demo_share
+    share = demo_share(get_accounts(), get_portfolio().get("holdings", []), get_debts())
+    if share:
+        nw["demo_data"] = share  # lets --wipe-demo find it
     save_json(get_net_worth_snapshot_path(today), nw)
 
     # Snapshots used to be written to SQLite only once, by the first-boot
@@ -196,6 +200,8 @@ def backfill_net_worth_history(months: int = 12) -> dict:
             rows.extend(get_transactions(account_id=acc["id"], year=yr))
         txns_by_account[acc["id"]] = rows
 
+    from demo_data import demo_share
+    share = demo_share(accounts)
     created, skipped = 0, 0
     for checkpoint in checkpoints:
         date_str = checkpoint.isoformat()
@@ -247,6 +253,8 @@ def backfill_net_worth_history(months: int = 12) -> dict:
             "note": "Derived from account transaction history — cash accounts only, "
                     "does not include investments or debts at that point in time.",
         }
+        if share:
+            snapshot["demo_data"] = share
         save_json(get_net_worth_snapshot_path(date_str), snapshot)
         created += 1
 

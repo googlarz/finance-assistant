@@ -78,6 +78,7 @@ def test_import_preview_never_returns_raw_text_or_copies_original(isolated_finan
 
 
 def test_commit_import_requires_matching_preview_count(isolated_finance_dir):
+    add_account({"id": "default", "name": "Default", "type": "checking"})
     f = isolated_finance_dir / "s.csv"
     f.write_text("date,amount,description\n2026-01-04,-42.00,REWE MARKT\n")
     bad = _call("commit_import", {"file_path": str(f), "expected_to_import": 99}).content[0].text

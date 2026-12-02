@@ -362,7 +362,7 @@ def simulate(
       "probability": {
         "success": float,   # e.g. P(retire by target year)
         "failure": float,
-        "description": str  # e.g. "87.3% chance of reaching FIRE by 2043"
+        "description": str  # e.g. "87.3% chance of reaching FIRE within the 50-year horizon; median year 2043"
       },
       "histogram": [{"bucket": str, "count": int, "pct": float}],  # 10 buckets
       "inputs_used": dict,
@@ -387,8 +387,9 @@ def simulate(
 
         target_year_p50 = current_year + round(p50) if p50 < 999 else None
         desc = (
-            f"{success_rate*100:.1f}% chance of reaching FIRE"
-            + (f" by {current_year + round(p50)}" if target_year_p50 else " within 50 years")
+            f"{success_rate*100:.1f}% chance of reaching FIRE within the 50-year horizon; "
+            + (f"median year {target_year_p50}" if target_year_p50
+               else "median year not reached within it")
         )
 
         histogram_values = [v for v in raw if v < 999]

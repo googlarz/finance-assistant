@@ -422,3 +422,11 @@ def test_ofx_with_bom_and_cp1252(tmp_path):
     for raw in (b"\xef\xbb\xbf" + ofx.encode("utf-8"), ofx.encode("cp1252")):
         rows = parse_ofx(_write(tmp_path, "s.ofx", raw))
         assert rows[0]["payee"] == "Bäckerei" and rows[0]["amount"] == -4.2
+
+
+@pytest.fixture(autouse=True)
+def _registered_accounts(isolated_finance_dir):
+    """Writes are only allowed into registered accounts."""
+    from account_manager import add_account
+    for account_id in ['a', 'acc']:
+        add_account({"id": account_id, "name": account_id, "type": "checking"})

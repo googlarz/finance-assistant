@@ -1,4 +1,5 @@
 """v4.1.0: all-accounts totals, currency-aware aggregation, budget actuals refresh."""
+import pytest
 import datetime
 
 import document_sorter  # import early: test_receipt_scanner later stubs sys.modules["PIL"], which breaks pypdf
@@ -105,3 +106,11 @@ def test_alert_text_uses_profile_currency_symbol():
     add_account({"name": "Checking", "type": "checking", "current_balance": 1000, "currency": "USD"})
     lines = weekly_digest._net_worth_summary(profile_manager.get_profile())
     assert lines and lines[0].startswith("Net worth: $") and "€" not in lines[0]
+
+
+@pytest.fixture(autouse=True)
+def _registered_accounts(isolated_finance_dir):
+    """Writes are only allowed into registered accounts."""
+    from account_manager import add_account
+    for account_id in ['default']:
+        add_account({"id": account_id, "name": account_id, "type": "checking"})

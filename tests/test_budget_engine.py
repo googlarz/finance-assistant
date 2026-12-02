@@ -1,4 +1,5 @@
 """Tests for budget_engine.py."""
+import pytest
 from datetime import datetime
 
 from budget_engine import (
@@ -106,3 +107,11 @@ def test_update_actual_upserts_unbudgeted_category(isolated_finance_dir_db):
     surprise = next(v for v in variance if v["category"] == "surprise_category")
     assert surprise["actual"] == 75.0
     assert surprise["status"] == "unbudgeted"
+
+
+@pytest.fixture(autouse=True)
+def _registered_accounts(isolated_finance_dir):
+    """Writes are only allowed into registered accounts."""
+    from account_manager import add_account
+    for account_id in ['default']:
+        add_account({"id": account_id, "name": account_id, "type": "checking"})

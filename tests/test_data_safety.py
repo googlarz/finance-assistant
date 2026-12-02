@@ -305,6 +305,8 @@ def test_encrypt_covers_db_and_originals_and_roundtrips(isolated_finance_dir_db)
 def test_backup_rejects_weak_passphrase(monkeypatch):
     import backup
     monkeypatch.setattr("getpass.getpass", lambda *_: "a")
+    monkeypatch.delenv("FINANCE_PASSPHRASE", raising=False)
+    monkeypatch.setattr(backup, "_has_terminal", lambda: True)
     import pytest
     with pytest.raises(ValueError):
         backup._read_passphrase(confirm=True)

@@ -21,16 +21,21 @@ import json
 import os
 import shutil
 import stat
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
 try:
-    from finance_storage import get_finance_dir, ensure_subdir, load_json, save_json, DataEncryptedError
+    from finance_storage import (
+        get_finance_dir, get_project_dir, ensure_subdir, load_json, save_json, DataEncryptedError,
+    )
 except ImportError:
     import sys
     sys.path.insert(0, os.path.dirname(__file__))
-    from finance_storage import get_finance_dir, ensure_subdir, load_json, save_json, DataEncryptedError
+    from finance_storage import (
+        get_finance_dir, get_project_dir, ensure_subdir, load_json, save_json, DataEncryptedError,
+    )
 
 # Encryption backend — Fernet (AES-128-CBC + HMAC-SHA256) with PBKDF2 key derivation.
 # Falls back to a warning if the `cryptography` package is not installed.
@@ -207,37 +212,188 @@ def import_data(import_path: str) -> dict:
 
 # ── Data Deletion ────────────────────────────────────────────────────────────
 
-def delete_all_data(confirm: bool = False) -> dict:
+# HOME-anchored files this app writes outside the project's .finance/ directory.
+_HOME_FILES = (
+    "dashboard.html", "dashboard_demo.html", "digest.log", "digest-error.log",
+    "inbox-watcher.log", "inbox-watcher-error.log",
+)
+
+
+def _wipe_roots() -> list[Path]:
+    """Every file or directory a full wipe removes. Nothing outside this list is touched."""
+    import audit_log
+    import weekly_digest
+    from finance_storage import get_legacy_taxde_dir
+
+    home = Path.home() / ".finance"
+    audit_path = Path(audit_log._AUDIT_PATH)  # holds amounts + descriptions
+    roots = [get_finance_dir(), audit_path]
+    roots += sorted(audit_path.parent.glob(audit_path.name + ".*"))  # audit.log.1, ...
+    roots += [weekly_digest._log_path(), home / "inbox"]
+    roots += [home / name for name in _HOME_FILES]
+    roots.append(get_legacy_taxde_dir() / "taxde_profile.json")
+    if os.environ.get("FINANCE_PROFILE_PATH"):
+        roots.append(Path(os.environ["FINANCE_PROFILE_PATH"]).expanduser())
+    return [p for p in dict.fromkeys(roots) if p.exists()]
+
+
+def is_inside_wipe_area(path: Path) -> bool:
+    """True if a full wipe would delete `path` (used to protect a fresh backup)."""
+    import audit_log
+    target = Path(path).expanduser().resolve()
+    areas = [get_finance_dir(), Path.home() / ".finance" / "inbox", *_wipe_roots()]
+    if target.name.startswith(Path(audit_log._AUDIT_PATH).name + "."):
+        areas.append(target)
+    return any(a.resolve() == target or a.resolve() in target.parents for a in areas)
+
+
+def delete_all_data(confirm: bool = False, shared_only: bool = False) -> dict:
     """
     Delete ALL stored financial data. Requires confirm=True.
-    This is the "right to be forgotten" — complete data wipe.
+    This is the "right to be forgotten" — complete data wipe. To remove only
+    the profile, use profile_manager.delete_profile().
+
+    Covers this project's .finance/ plus files outside it that are shared by all
+    projects ("shared_paths"). If this project has no .finance/ (wrong
+    directory?), nothing is deleted unless shared_only=True is also passed; that
+    flag is refused when project data exists.
+
+    Without confirm nothing is changed; "paths" lists every file that would go.
+    Backups and exports saved outside these locations are not touched.
     """
+    project_dir = get_project_dir()
+    finance_dir = get_finance_dir()
+    found = finance_dir.exists()
+    roots = _wipe_roots()
     if not confirm:
+        paths = []
+        for root in roots:
+            if root.is_dir():
+                paths += sorted(str(p) for p in root.rglob("*") if not p.is_dir())
+            else:
+                paths.append(str(root))
         inventory = get_data_inventory()
+        shared = [p for p in paths if finance_dir not in Path(p).parents]
+        project_line = (f"the project data in {finance_dir}" if found else
+                        f"no project data (none found at {finance_dir})")
         return {
             "action": "preview",
-            "warning": "This will permanently delete all your financial data!",
-            "files_to_delete": inventory.get("total_files", 0),
-            "size_to_delete": inventory.get("total_size_human", "0 B"),
-            "confirm_message": "Call delete_all_data(confirm=True) to proceed.",
+            "warning": f"This will permanently delete {project_line}, plus files "
+                       "shared by all projects!",
+            "project_dir": str(project_dir),
+            "project_data_found": found,
+            "shared_paths": shared,
+            "shared_label": "shared by all projects",
+            "files_to_delete": len(paths),
+            "size_to_delete": _human_size(sum(Path(p).lstat().st_size for p in paths)),
+            "paths": paths,
+            "directories": [str(r) for r in roots if r.is_dir()],
+            "categories": inventory.get("categories", {}),
+            "backup_offer": "Make an encrypted backup first: python3 skill.py --backup "
+                            "(covers .finance/ only).",
+            "confirm_message": "Call delete_all_data(confirm=True) to proceed." if found else
+                               "No project data here. Check the project directory; to delete "
+                               "only the shared files call "
+                               "delete_all_data(confirm=True, shared_only=True).",
         }
 
-    finance_dir = get_finance_dir()
-    try:  # ~/.finance/audit.log lives outside .finance/ but holds amounts + descriptions
-        import audit_log
-        audit_path = Path(audit_log._AUDIT_PATH)
-        audit_path.unlink(missing_ok=True)
-        for rotated in audit_path.parent.glob(audit_path.name + ".*"):  # audit.log.1, ...
-            rotated.unlink(missing_ok=True)
-    except Exception:
-        pass
-    if finance_dir.exists():
-        shutil.rmtree(finance_dir)
-        return {
-            "action": "deleted",
-            "message": "All financial data has been permanently deleted.",
-        }
-    return {"action": "nothing_to_delete"}
+    where = {"project_dir": str(project_dir), "project_data_found": found}
+    if not roots:
+        return {"action": "nothing_to_delete", **where}
+    if found == shared_only:
+        reason = (f"Project data exists at {finance_dir}, so shared_only does not apply."
+                  if found else
+                  f"No project data at {finance_dir} (project directory {project_dir}). Run from "
+                  "the right project, or pass shared_only=True (CLI: --shared-only) to delete "
+                  "only the files shared by all projects.")
+        return {"action": "refused", "message": f"{reason} Nothing was deleted.", **where}
+
+    for root in roots:
+        if root.is_dir():
+            shutil.rmtree(root)
+        else:
+            root.unlink(missing_ok=True)
+    if found:
+        message = (f"Permanently deleted the project data in {finance_dir} (project directory "
+                   f"{project_dir}) and the files shared by all projects.")
+    else:
+        message = ("Permanently deleted only the files shared by all projects. No project data "
+                   f"was found at {finance_dir}, so no project data was deleted.")
+    return {"action": "deleted", "message": message, **where}
+
+
+def cli_wipe(args: list[str]) -> int:
+    """skill.py --wipe-all [--confirm] [--backup-first [--to PATH]] [--shared-only].
+    Returns exit code."""
+    preview = delete_all_data()
+    found = preview["project_data_found"]
+    print(f"Project directory: {preview['project_dir']}"
+          + ("" if found else "  (no .finance/ data found here)"))
+    if not preview["paths"] and not preview["directories"]:
+        print("No finance data found. Nothing to delete.")
+        return 0
+    print(f"A full wipe permanently removes {preview['files_to_delete']} file(s), "
+          f"{preview['size_to_delete']}:")
+    shared = set(preview["shared_paths"])
+    project = get_finance_dir()
+    for path in preview["directories"]:
+        label = "" if Path(path) == project else f", {preview['shared_label']}"
+        print(f"  {path}/  (whole directory{label})")
+    for path in preview["paths"]:
+        label = f"  ({preview['shared_label']})" if path in shared else ""
+        print(f"  {path}{label}")
+    print("Not removed: backups and exports saved elsewhere, and scheduled jobs.")
+
+    shared_only = "--shared-only" in args
+    if "--confirm" not in args:
+        if found:
+            print("\nNothing was deleted.\n"
+                  "Back up first, then wipe:  python3 skill.py --wipe-all --backup-first --confirm\n"
+                  "  (the backup covers .finance/ only; needs FINANCE_PASSPHRASE or a terminal)\n"
+                  "Wipe without a backup:     python3 skill.py --wipe-all --confirm")
+        else:
+            print("\nNothing was deleted.\n"
+                  "There is no project data here; check you are in the right project.\n"
+                  "To delete only the files shared by all projects: "
+                  "python3 skill.py --wipe-all --confirm --shared-only")
+        return 0
+
+    if found == shared_only:  # refused: say why before asking for any passphrase
+        print(delete_all_data(confirm=True, shared_only=shared_only)["message"], file=sys.stderr)
+        return 1
+
+    if "--backup-first" in args:
+        from backup import create_backup, verify_backup, _read_passphrase, _resolve_target
+        to = None
+        if "--to" in args and args.index("--to") + 1 < len(args):
+            to = args[args.index("--to") + 1]
+        target = _resolve_target(to)
+        if is_inside_wipe_area(target):
+            print(f"Error: backup target {target} would be deleted by the wipe. "
+                  "Choose another location. Nothing was deleted.", file=sys.stderr)
+            return 1
+        if not found:
+            print(f"Error: no .finance/ directory at {project}. Nothing to back up.\n"
+                  "Nothing was deleted.", file=sys.stderr)
+            return 1
+        try:
+            passphrase = _read_passphrase(confirm=True)
+        except (ValueError, EOFError) as exc:
+            print(f"Error: {exc or 'No passphrase entered.'}\nNothing was deleted.", file=sys.stderr)
+            return 1
+        result = create_backup(to=str(target), passphrase=passphrase)
+        error = result.get("error") or verify_backup(result["path"], passphrase)
+        if error:
+            print(f"Error: {error}\nNothing was deleted.", file=sys.stderr)
+            return 1
+        print(result["message"])
+        print("  Backup verified: it decrypts and contains every project file.")
+        if os.environ.get(PASSPHRASE_ENV):
+            print(f"  Used the passphrase from {PASSPHRASE_ENV}; "
+                  "you need that same passphrase to restore.")
+
+    print(delete_all_data(confirm=True, shared_only=shared_only)["message"])
+    return 0
 
 
 def delete_category(category: str, confirm: bool = False) -> dict:

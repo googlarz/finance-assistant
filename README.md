@@ -1,7 +1,7 @@
 # Finance Assistant
 
-[![version](https://img.shields.io/badge/version-4.3.0-blue)](https://github.com/googlarz/finance-assistant/releases)
-[![tests](https://img.shields.io/badge/tests-1%2C737%20passing-brightgreen)](docs/ARCHITECTURE.md#testing)
+[![version](https://img.shields.io/badge/version-4.4.0-blue)](https://github.com/googlarz/finance-assistant/releases)
+[![tests](https://img.shields.io/badge/tests-2%2C014-brightgreen)](docs/ARCHITECTURE.md#testing)
 [![tax cases](https://img.shields.io/badge/tax%20law-39%20official%20cases-success)](#locales--validation)
 [![locales](https://img.shields.io/badge/locales-DE·UK·US·FR·NL·PL·IE-orange)](#locales--validation)
 [![local-first](https://img.shields.io/badge/local--first-no%20cloud-black)](docs/SECURITY.md)
@@ -11,7 +11,7 @@
 
 A personal finance copilot that applies actual tax statute to your real numbers — not estimates, not vibes. Runs locally through [Claude Code](https://claude.com/product/claude-code); your data never leaves your machine. Open source, free forever.
 
-`7 locales` · `36 bank formats + any file via LLM` · `Monte Carlo FIRE` · `1,826 tests`
+`7 locales` · `36 bank formats + any file via LLM` · `Monte Carlo FIRE` · `2,014 tests`
 
 **[→ Live demo](https://googlarz.github.io/finance-assistant/)** — see a real conversation without installing
 
@@ -21,23 +21,20 @@ A personal finance copilot that applies actual tax statute to your real numbers 
 
 ## See it work — real output, not a mockup
 
-**FIRE confidence, with the actual distribution:**
+**FIRE confidence, with the actual distribution** (sample: 180,000 saved, +1,500/month, 36,000/year expenses):
 
 ```
 You:  What's my FIRE confidence level?
-FA:   Running 10,000 simulations (return 7%±12%, inflation 2%±0.8%)...
+FA:   Monte Carlo FIRE Analysis (10,000 simulations)
 
-      Retirement probability: 73% success at 2042 target
-      ┌─────────────────────────────────┐
-      │  p10   $420k  ████             │
-      │  p25   $580k  ██████           │
-      │  p50   $790k  ████████         │  ← median
-      │  p75  $1.05M  ██████████       │
-      │  p90  $1.38M  █████████████    │
-      └─────────────────────────────────┘
-      Current: $180k  target: $900k
+      Success rate: 74.7% chance of reaching FIRE within the 50-year horizon; median year 2044
 
-      +$200/month raises success to 81%.
+      Retirement year distribution:
+        Best case  (10%): 2033
+        Likely     (25%): 2036
+        Median     (50%): 2044
+        Cautious   (75%): never (within 50 yrs)
+        Worst case (90%): never (within 50 yrs)
 ```
 
 **"Should I go freelance?" — with real SE tax + QBI, not a guess:**
@@ -103,10 +100,11 @@ curl -fsSL https://raw.githubusercontent.com/googlarz/finance-assistant/main/ins
 ```bash
 git clone --recurse-submodules https://github.com/googlarz/finance-assistant.git \
   ~/.claude/skills/finance-assistant
-pip install -r ~/.claude/skills/finance-assistant/requirements.txt
+cd ~/.claude/skills/finance-assistant
+python3 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt
 ```
 
-Optional: `pip install ".[mcp]"` adds the [MCP server](docs/MCP.md) (needs Python 3.10+). After "encrypt my data" (which also covers the SQLite database), say "decrypt my data" before using the skill again.
+Dependencies live in the skill's `.venv`; `python3 skill.py` switches to it automatically. Optional: `.venv/bin/python -m pip install "mcp>=2.0.0"` adds the [MCP server](docs/MCP.md) (needs Python 3.10+). After "encrypt my data" (which also covers the SQLite database), say "decrypt my data" before using the skill again.
 
 Start a new Claude Code session and ask: **"What's my financial health?"**
 
@@ -141,7 +139,7 @@ A conversational copilot across the full personal-finance lifecycle. The highlig
 - **Import anything** — 36 bank-CSV formats on a fast path; an unrecognized file (foreign bank, scanned PDF, screenshot) is read by Claude directly, same sanitize→dedupe→confirm pipeline.
 - **Stay ahead** — every session surfaces only what needs attention: budget overspend, upcoming bills, tax deadlines, portfolio drift, zombie subscriptions ("still charging after you flagged it to cancel"), FIRE progress. Stale alerts auto-suppress. Say `hi` for a one-line proactive check-in — it picks the single most relevant thing and asks you about it.
 - **Self-maintaining ledger** — each session books due recurring transactions, refreshes budgets and snapshots, and flags money it can't explain: tell it "my DKB balance on 1 Sep was 1,234.56" and it reconciles against your transactions.
-- **Own your data** — local SQLite, encrypted backup, append-only audit log of every change, one-command total wipe.
+- **Own your data** — local SQLite, encrypted backup, append-only audit log of every change, one-command total wipe (`skill.py --wipe-all`).
 
 <details>
 <summary>Full list of 20+ modes</summary>
@@ -213,13 +211,13 @@ All seven are validated against **39 official tax-authority test cases** (BMF, H
 
 ## Privacy & security
 
-Local-first by design. Your data lives in `.finance/` on your machine — no cloud sync, no telemetry, nothing uploaded. A few **opt-in** features make network calls (exchange rates, stock/crypto prices, GoCardless bank sync) — exactly which and what they send is listed in [docs/SECURITY.md](docs/SECURITY.md#network-calls-opt-in).
+Local-first by design. Your data lives in `.finance/` on your machine — no cloud sync, no telemetry, nothing uploaded. A few **opt-in** features make network calls (exchange rates, stock/crypto prices, GoCardless bank sync, for existing GoCardless accounts only; new signups are closed) — exactly which and what they send is listed in [docs/SECURITY.md](docs/SECURITY.md#network-calls-opt-in).
 
 - **Encrypted at rest** — say "encrypt my data": JSON files, `finance.db`, and imported originals are Fernet-encrypted (AES-128-CBC + HMAC-SHA256, PBKDF2 480k iterations, atomic writes); decrypt before use.
 - **Hardened** — `.finance/` is chmod 600/700 and auto-added to `.gitignore` on first run.
-- **You own the delete button** — wipe any category or everything, one command.
+- **You own the delete button** — "delete my profile" removes only the profile. `python3 skill.py --wipe-all` lists everything a full wipe removes (including `~/.finance/inbox`) and deletes nothing until you add `--confirm`; `--backup-first` makes an encrypted backup before deleting.
 - **Audit log** — every change is recorded in `~/.finance/audit.log` (outside `.finance/`, plaintext amounts + descriptions; removed by delete-all); `--audit` shows it.
-- **Never stored** — bank credentials, IBANs, card numbers, government IDs. Statements you import are copied to `.finance/originals/` (pass `keep_original=False` to skip).
+- **Sensitive identifiers** — the skill does not ask for bank passwords, card numbers or government IDs. Statements you import are copied unmodified to `.finance/originals/` (pass `keep_original=False` to skip), so they, and transaction descriptions, can contain IBANs or account numbers. Bank sync keeps only the last 4 digits of an IBAN.
 
 This protects your data **at rest**. By default Claude Code still sends the **conversation** to Anthropic's API — for zero egress, route it through a local model ([Sovereignty mode](docs/sovereignty.md)).
 
@@ -231,7 +229,7 @@ Full detail — encryption parameters, threat model, all controls, known limitat
 
 - [**Architecture**](docs/ARCHITECTURE.md) — how it works, data layout, full module reference, testing
 - [**Security**](docs/SECURITY.md) — encryption, threat model, controls
-- [**MCP server**](docs/MCP.md) — read tools plus a few dry-run-first write tools (import, add account/transaction, balance assertion, onboarding) for Claude Desktop / any MCP client (Python 3.10+)
+- [**MCP server**](docs/MCP.md) — read tools plus write tools (`commit_import`, `add_account`, `add_transaction`, `assert_balance`, `set_category_rule`, `remove_category_rule`, `apply_category_rules` (preview unless `dry_run=False`), `set_transaction_category`, `onboard_step`) for Claude Desktop / any MCP client (Python 3.10+)
 - [**Sovereignty mode**](docs/sovereignty.md) — run fully local via Ollama + accuracy harness
 - [**Contributing**](CONTRIBUTING.md) — add a locale (~7 files), plugin spec, provenance format
 

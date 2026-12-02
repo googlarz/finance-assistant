@@ -140,31 +140,76 @@ def is_expense_flow(txn: dict) -> bool:
 # ── Auto-categorization ─────────────────────────────────────────────────────
 
 _CATEGORY_KEYWORDS = {
-    "housing": ["miete", "rent", "mortgage", "hypothek", "nebenkosten", "strom", "gas", "wasser", "utilities"],
-    "food": ["rewe", "edeka", "aldi", "lidl", "penny", "netto", "kaufland", "grocery", "supermarket", "lebensmittel"],
-    "dining": ["restaurant", "cafe", "lieferando", "uber eats", "deliveroo", "mcdonald", "starbucks", "gastronomie"],
-    "transport": ["db ", "bahn", "bvg", "mvv", "tankstelle", "fuel", "petrol", "parking", "taxi", "uber", "bolt", "shell", "aral"],
+    "housing": ["miete", "kaltmiete", "warmmiete", "monatsmiete", "mietzahlung", "rent", "mortgage", "hypothek", "nebenkosten", "strom", "stromabschlag", "stromrechnung", "gas", "gasag", "gasabschlag", "wasser", "wasserwerke", "utilities"],
+    "food": ["rewe", "edeka", "aldi", "lidl", "penny", "netto", "kaufland", "tesco", "sainsbury", "walmart", "whole foods", "trader joe", "grocery", "groceries", "supermarket", "lebensmittel"],
+    "dining": ["restaurant", "cafe", "cafeteria", "lieferando", "uber eats", "deliveroo", "mcdonald", "starbucks", "gastronomie"],
+    "transport": ["db", "bahn", "bahncard", "bvg", "tfl", "mvv", "tankstelle", "fuel", "petrol", "parking", "taxi", "uber", "bolt", "shell", "aral"],
     "insurance": ["versicherung", "insurance", "allianz", "huk", "ergo", "axa"],
     "healthcare": ["apotheke", "pharmacy", "arzt", "doctor", "zahnarzt", "dentist", "hospital", "krankenhaus"],
-    "education": ["udemy", "coursera", "buch", "book", "kurs", "course", "schule", "university", "uni"],
-    "childcare": ["kita", "kindergarten", "daycare", "babysitter"],
+    "education": ["udemy", "coursera", "buch", "bücher", "buchhandlung", "book", "kurs", "sprachkurs", "course", "schule", "university", "universität", "universitaet", "uni"],
+    "childcare": ["kita", "kitagebühr", "kindergarten", "daycare", "babysitter"],
     "subscriptions": ["netflix", "spotify", "amazon prime", "disney", "youtube", "gym", "fitnessstudio"],
-    "telecom": ["telekom", "vodafone", "o2", "1&1", "internet", "telefon", "phone"],
+    "telecom": ["telekom", "vodafone", "o2", "1&1", "internet", "telekommunikation", "telefon", "phone"],
     "equipment": ["mediamarkt", "saturn", "apple", "amazon", "computer", "laptop"],
     "gifts": ["spende", "donation", "geschenk", "gift"],
-    "travel": ["hotel", "airbnb", "booking", "flug", "flight", "ryanair", "lufthansa"],
-    "salary": ["gehalt", "salary", "wages", "lohn"],
+    "travel": ["hotel", "airbnb", "booking", "flug", "flugticket", "flight", "ryanair", "lufthansa"],
+    "salary": ["gehalt", "salary", "wages", "lohn", "lohnzahlung", "lohnabrechnung"],
     "freelance": ["honorar", "invoice", "rechnung"],
-    "investment": ["dividende", "dividend", "zinsen", "interest", "kapitalertrag"],
+    "investment": ["dividende", "dividenden", "dividend", "zinsen", "interest", "kapitalertrag"],
     "refund": ["erstattung", "refund", "rückzahlung"],
+    "taxes": ["council tax"],
 }
+
+
+# Long, unambiguous words and brand names: also match inside compounds and
+# glued bank strings ("Hausratversicherung", "SPOTIFYDE").
+_SUBSTRING_KEYWORDS = {
+    "versicherung", "nebenkosten", "hypothek", "lebensmittel", "restaurant", "lieferando",
+    "deliveroo", "mcdonald", "starbucks", "tankstelle", "apotheke", "krankenhaus", "kaufland",
+    "netflix", "spotify", "fitnessstudio", "vodafone", "telekom", "mediamarkt", "lufthansa",
+    "ryanair", "airbnb", "udemy", "coursera", "gehalt", "honorar", "zinsen", "kapitalertrag",
+    "erstattung", "rückzahlung",
+}
+_SUFFIX_KEYWORDS = {"arzt", "schule"}  # German head nouns: "Zahnarzt", "Fahrschule"
+_LETTER = r"[^\W\d_]"
+
+
+def _keyword_regex(kw: str) -> str:
+    """Whole-word match (digits/punctuation count as boundaries, plural s/es allowed)."""
+    if kw in _SUBSTRING_KEYWORDS:
+        return re.escape(kw)
+    start = "" if kw in _SUFFIX_KEYWORDS else f"(?<!{_LETTER})"
+    return f"{start}{re.escape(kw)}(?:s|es)?(?!{_LETTER})"
 
 
 # Pre-compiled per-category patterns — built once at import, not on every call
 _CATEGORY_PATTERNS: list[tuple[str, re.Pattern]] = [
-    (cat, re.compile("|".join(re.escape(kw) for kw in kws), re.IGNORECASE))
+    (cat, re.compile("|".join(_keyword_regex(kw) for kw in kws), re.IGNORECASE))
     for cat, kws in _CATEGORY_KEYWORDS.items()
 ]
+
+
+# ── Own-account transfers ───────────────────────────────────────────────────
+# Deliberately narrow: the text must name the user's own account type or say
+# "internal"/"own", and only digits or an account mask may follow — anything
+# else (a payee's name, "rent", "fee") means it may be a real payment.
+_ONLY_ACCOUNT_NUMBER = r"(?:[\d\s.,:;#*/()\-•…]|x{2,})*$"
+_OWN_TRANSFER_RE = re.compile("|".join((
+    r"\b(?:umbuchung|(?:ü|ue)bertrag)\s+(?:(?:auf|aufs|vom|von|zum|zu|nach|an|das|mein|meinem|meine)\s+){0,3}"
+    r"(?:tagesgeld|festgeld|sparkonto|girokonto|sparbuch)\w*(?!\w)" + _ONLY_ACCOUNT_NUMBER,
+    r"\bdauerauftrag\s+(?:aufs|auf das|auf)\s+(?:tagesgeld|festgeld|sparkonto)\w*(?!\w)" + _ONLY_ACCOUNT_NUMBER,
+    r"\beigen(?:ü|ue)(?:bertrag|berweisung)\b|\beigenumbuchung\b",
+    r"\binterne[rs]?\s+(?:(?:ü|ue)bertrag|umbuchung)\b" + _ONLY_ACCOUNT_NUMBER,
+    r"\btransfer\s+(?:to|from)\s+(?:(?:my|own)\s+)?(?:savings|checking|chequing|current account|isa|sav|chk)\b"
+    r"(?:\s+(?:account|acct)\b)?" + _ONLY_ACCOUNT_NUMBER,
+    r"(?:\binternal transfer\b|\bown account transfer\b|\btransfer between (?:my |own )?accounts\b)"
+    + _ONLY_ACCOUNT_NUMBER,
+)), re.IGNORECASE)
+
+
+def is_own_transfer(*texts: Optional[str]) -> bool:
+    """True if any text (description, payee) clearly names a move between own accounts."""
+    return any(_OWN_TRANSFER_RE.search(t) for t in texts if t)
 
 
 def auto_categorize(description: str, amount: float) -> tuple[str, Optional[str]]:
@@ -230,6 +275,8 @@ def add_transaction(
 ) -> dict:
     """Add a transaction. Returns the new transaction plus updated totals."""
     assert_writable()  # before SQLite: no half-write into a plaintext db next to encrypted JSON
+    from account_manager import require_account
+    require_account(account_id)
     # Validate date: a wrong date silently becoming "today" would corrupt the
     # ledger, so reject it and let callers skip-and-count the row.
     try:
@@ -537,11 +584,15 @@ def delete_transaction(account_id: str, txn_id: str) -> bool:
     """
     assert_writable()
     deleted = False
+    dates: set = set()
 
     if _db_available():
         try:
             from db import get_conn
             with get_conn() as conn:
+                dates.update(r["date"] for r in conn.execute(
+                    "SELECT date FROM transactions WHERE id = ? AND account_id = ?",
+                    (txn_id, account_id)).fetchall())
                 cur = conn.execute(
                     "DELETE FROM transactions WHERE id = ? AND account_id = ?",
                     (txn_id, account_id),
@@ -556,6 +607,7 @@ def delete_transaction(account_id: str, txn_id: str) -> bool:
         transactions = load_json(f, default={"transactions": []}).get("transactions", [])
         filtered = [t for t in transactions if t.get("id") != txn_id]
         if len(filtered) != len(transactions):
+            dates.update(t.get("date") for t in transactions if t.get("id") == txn_id)
             save_json(f, {
                 "account_id": account_id,
                 "last_updated": datetime.now().isoformat(),
@@ -570,6 +622,11 @@ def delete_transaction(account_id: str, txn_id: str) -> bool:
             from audit_log import log_mutation
             log_mutation(action="delete", target="transaction", target_id=txn_id,
                          source="delete_transaction", metadata={"account_id": account_id})
+        except Exception:
+            pass
+        try:  # also covers delete_import, which deletes row by row through here
+            from budget_engine import refresh_budgets
+            refresh_budgets(dates)
         except Exception:
             pass
 

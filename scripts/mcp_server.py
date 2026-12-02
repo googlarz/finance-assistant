@@ -18,7 +18,7 @@ Requires Python 3.10+ and the optional `mcp` dependency
 Claude Desktop config (claude_desktop_config.json):
 
     {"mcpServers": {"finance-assistant": {
-        "command": "python3",
+        "command": "/path/to/finance-assistant/.venv/bin/python",
         "args": ["/path/to/finance-assistant/scripts/mcp_server.py"],
         "env": {"FINANCE_PROJECT_DIR": "/path/to/your/project"}}}}
 
@@ -28,7 +28,7 @@ finance_storage.get_project_dir()). Point your MCP client config's `cwd`
 or `env.FINANCE_PROJECT_DIR` at the Claude Code project directory that
 holds your real .finance/ data.
 
-Run directly: python3 scripts/mcp_server.py
+Run directly: .venv/bin/python scripts/mcp_server.py
 """
 
 from __future__ import annotations
@@ -106,17 +106,24 @@ def _allowed_import_path(file_path: str) -> Optional[str]:
 
 
 @mcp.tool()
-def import_preview(file_path: str, account_id: str = "default", currency: str = "EUR") -> dict:
+def import_preview(file_path: str, account_id: Optional[str] = None, currency: str = "EUR") -> dict:
     """Preview a bank statement/CSV import WITHOUT committing it. Returns
     total_parsed, to_import, duplicates_removed, a preview of the first
     rows, and any multi_account_warning / rows_skipped / transfer_residual
     flags. Never writes to storage. file_path must be inside the project
-    directory or FINANCE_IMPORT_DIR."""
+    directory or FINANCE_IMPORT_DIR. account_id must be a registered account
+    (may be omitted if there is only one). Show the user `summary.text` and
+    ask for a single yes before commit_import."""
     _setup_db()
     real = _allowed_import_path(file_path)
     if real is None:
         return {"error": "file_path must be inside the project directory or FINANCE_IMPORT_DIR"}
+    from account_manager import resolve_account_id
     from import_router import import_file
+    try:
+        account_id = resolve_account_id(account_id, register=False)
+    except ValueError as exc:
+        return {"error": str(exc)}
     return _strip_raw_text(import_file(real, account_id=account_id, currency=currency,
                                        dry_run=True, keep_original=False))
 
@@ -160,7 +167,7 @@ def get_tax_summary(year: Optional[int] = None) -> dict:
 
 
 @mcp.tool()
-def commit_import(file_path: str, expected_to_import: int, account_id: str = "default",
+def commit_import(file_path: str, expected_to_import: int, account_id: Optional[str] = None,
                   currency: str = "EUR") -> dict:
     """Commit an import. Run import_preview first and pass its `to_import`
     count as expected_to_import; a mismatch (file changed, different
@@ -171,10 +178,17 @@ def commit_import(file_path: str, expected_to_import: int, account_id: str = "de
     real = _allowed_import_path(file_path)
     if real is None:
         return {"error": "file_path must be inside the project directory or FINANCE_IMPORT_DIR"}
+    from account_manager import resolve_account_id
     from import_router import import_file
+    try:
+        account_id = resolve_account_id(account_id, register=False)  # the real import registers
+    except ValueError as exc:
+        return {"error": str(exc)}
     preview = import_file(real, account_id=account_id, currency=currency,
                           dry_run=True, keep_original=False)
-    if preview.get("error") or preview.get("to_import") != expected_to_import:
+    if preview.get("error"):
+        return _strip_raw_text(preview)
+    if preview.get("to_import") != expected_to_import:
         return _strip_raw_text({"error": "preview does not match expected_to_import; nothing written",
                                 "preview": preview})
     return _strip_raw_text(import_file(real, account_id=account_id, currency=currency, dry_run=False))
@@ -231,16 +245,24 @@ def add_account(name: str, type: str = "checking", currency: str = "EUR",
 
 
 @mcp.tool()
-def add_transaction(date: str, amount: float, description: str, account_id: str = "default",
+def add_transaction(date: str, amount: float, description: str, account_id: Optional[str] = None,
                     category: Optional[str] = None, currency: str = "EUR") -> dict:
     """Add one transaction (negative amount = spending). Category is guessed
-    from the description (and past corrections) when omitted."""
+    from the description (and past corrections) when omitted. account_id must
+    be a registered account (may be omitted if there is only one)."""
     if (blocked := _encrypted_block()):
         return blocked
     _setup_db()
-    from transaction_logger import add_transaction as _add
+    from account_manager import UnknownAccountError, resolve_account_id
+    from transaction_logger import add_transaction as _add, is_own_transfer
     ttype = "income" if amount > 0 else "expense"
-    return _add(date, ttype, amount, category, description, account_id, currency)["transaction_added"]
+    if is_own_transfer(description):
+        ttype = "transfer"
+    try:
+        account_id = resolve_account_id(account_id)
+        return _add(date, ttype, amount, category, description, account_id, currency)["transaction_added"]
+    except UnknownAccountError as exc:
+        return {"error": str(exc)}
 
 
 @mcp.tool()

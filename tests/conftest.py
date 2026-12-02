@@ -29,6 +29,9 @@ def isolated_finance_dir(tmp_path, monkeypatch):
     untouched.
     """
     monkeypatch.setenv("FINANCE_PROJECT_DIR", str(tmp_path))
+    # The inbox, dashboards, logs and the full wipe are HOME-anchored: no test
+    # may ever see the real home directory.
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     try:
         import audit_log
         monkeypatch.setattr(audit_log, "_AUDIT_DIR", tmp_path / ".finance")

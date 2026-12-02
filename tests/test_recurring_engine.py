@@ -1,5 +1,6 @@
 """Tests for recurring_engine.py — focusing on calendar-aware day clamping."""
 from datetime import date
+from account_manager import add_account
 from recurring_engine import _calculate_due_dates, add_recurring, delete_recurring
 
 
@@ -69,6 +70,7 @@ def test_add_recurring_db_present_reaches_overdraft_projection(isolated_finance_
     from db import get_conn
     from overdraft_detector import project_outflows
 
+    add_account({"id": "chk", "name": "Checking", "type": "checking"})
     add_recurring("Netflix", -15.0, "subscriptions", frequency="monthly",
                    account_id="chk", day_of_month=5)
 
@@ -79,6 +81,7 @@ def test_add_recurring_db_present_reaches_overdraft_projection(isolated_finance_
 
 def test_delete_recurring_db_present_actually_deletes(isolated_finance_dir_db):
     from db import get_conn
+    add_account({"id": "chk", "name": "Checking", "type": "checking"})
     item = add_recurring("Gym", -30.0, "subscriptions")
     assert delete_recurring(item["id"]) is True
     with get_conn() as conn:

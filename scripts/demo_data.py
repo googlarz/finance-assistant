@@ -28,6 +28,12 @@ DEMO_ACCOUNT_IDS = ("dkb-demo", "ing-savings-demo", "scalable-depot-demo")
 DEMO_GOAL_IDS = ("demo-emergency-fund", "demo-japan-trip")
 DEMO_DEBT_IDS = ("demo-credit-card",)
 DEMO_HOLDING_IDS = ("demo-world-etf",)
+# What take_snapshot() records for the untouched seed (guarded by a test).
+_SEED_SNAPSHOT = {
+    "account_count": 3, "holding_count": 1, "debt_count": 1,
+    "breakdown": {"cash_and_savings": 41500.0, "investments": 24480.0,
+                  "credit_card_balance": 0.0, "loans_and_debt": 2100.0},
+}
 # Descriptions the seed writes — lets wipe recognise rows seeded before they
 # were tagged import_source="demo" (installs from v4.0.x and earlier).
 DEMO_DESCRIPTIONS = {"Salary Alex", "Miete Berlin", "REWE Einkauf", "BVG Ticket",
@@ -172,6 +178,64 @@ def _seed_investments(depot_account_id: str) -> None:
     })
 
 
+def demo_share(accounts: list, holdings: list = (), debts: list = ()) -> str | None:
+    """How much of the data behind a net worth figure is demo data:
+    "only", "partial", or None (all real)."""
+    flags = [a.get("id") in DEMO_ACCOUNT_IDS for a in accounts]
+    flags += [h.get("id") in DEMO_HOLDING_IDS for h in holdings]
+    flags += [d.get("id") in DEMO_DEBT_IDS for d in debts]
+    if not any(flags):
+        return None
+    # real rows imported into a demo account make its balance history real too
+    real_rows = any(_real_transaction_count(a["id"]) for a in accounts
+                    if a.get("id") in DEMO_ACCOUNT_IDS)
+    return "only" if all(flags) and not real_rows else "partial"
+
+
+def _is_demo_snapshot(s: dict) -> bool:
+    """Demo-only, or a mixed *derived* point (regenerable by backfill)."""
+    if s.get("demo_data") == "only":
+        return True
+    if s.get("demo_data") == "partial":
+        return s.get("source") == "derived"
+    # Snapshots taken before tagging: match the exact figures of the untouched seed.
+    return all(s.get(k) == v for k, v in _SEED_SNAPSHOT.items())
+
+
+def _delete_demo_snapshots() -> tuple[int, int, int]:
+    """Remove demo net worth snapshots from both stores.
+    Returns (dates removed, mixed real+demo snapshots kept, removed ones that
+    also included real accounts)."""
+    import json
+    from finance_storage import ensure_subdir, load_json
+
+    removed, kept, mixed = set(), set(), set()
+    for f in ensure_subdir("net_worth", "snapshots").glob("*.json"):
+        data = load_json(f, default={})
+        if _is_demo_snapshot(data):
+            f.unlink()
+            removed.add(f.stem)
+            if data.get("demo_data") == "partial":
+                mixed.add(f.stem)
+        elif data.get("demo_data"):
+            kept.add(f.stem)
+
+    from db import get_conn, is_initialized
+    if is_initialized():
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT rowid, date, data FROM snapshots WHERE type = ?", ("net_worth",)
+            ).fetchall()
+            for rowid, day, raw in rows:
+                snap = json.loads(raw)
+                if _is_demo_snapshot(snap):
+                    conn.execute("DELETE FROM snapshots WHERE rowid = ?", (rowid,))
+                    removed.add(day)
+                    if snap.get("demo_data") == "partial":
+                        mixed.add(day)
+    return len(removed), len(kept), len(mixed)
+
+
 def wipe_demo_data() -> dict:
     """Remove every entity seed_demo_data() creates, and reset the profile
     so a fresh onboarding isn't short-circuited by meta.created=True from
@@ -206,6 +270,9 @@ def wipe_demo_data() -> dict:
         if delete_holding(holding_id):
             removed["holdings"] += 1
 
+    (removed["snapshots"], removed["mixed_snapshots_kept"],
+     removed["mixed_snapshots_removed"]) = _delete_demo_snapshots()
+
     removed["profile_reset"] = _reset_demo_profile()
 
     return removed
@@ -213,10 +280,7 @@ def wipe_demo_data() -> dict:
 
 def _reset_demo_profile() -> bool:
     """Reset the profile back to blank so real onboarding isn't
-    short-circuited by the demo's meta.created=True. NOT profile_manager's
-    delete_profile() — that calls data_safety.delete_all_data(), which
-    rmtree()s the ENTIRE .finance/ directory (all accounts, transactions,
-    everything), not just the profile. Only resets if the profile still
+    short-circuited by the demo's meta.created=True. Only resets if the profile still
     looks like the untouched demo seed (name "Alex", meta.created True) —
     if the user has since edited it with real info, leave it alone rather
     than guess."""

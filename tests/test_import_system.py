@@ -1,4 +1,5 @@
 """Tests for the import system (csv_importer, mt940_importer, ofx_importer, import_router)."""
+import pytest
 import os
 import tempfile
 from csv_importer import parse_csv, detect_bank_format, _parse_amount, _parse_date
@@ -764,3 +765,11 @@ def test_route_by_account_off_by_default(isolated_finance_dir):
         assert all(t["account_id"] == "chk" for t in result["preview"])
     finally:
         os.unlink(f.name)
+
+
+@pytest.fixture(autouse=True)
+def _registered_accounts(isolated_finance_dir):
+    """Writes are only allowed into registered accounts."""
+    from account_manager import add_account
+    for account_id in ['checking']:
+        add_account({"id": account_id, "name": account_id, "type": "checking"})

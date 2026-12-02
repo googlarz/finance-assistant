@@ -1,15 +1,16 @@
 # MCP Server
 
-`scripts/mcp_server.py` exposes read-only access to your local `.finance/`
-data as MCP tools, so a claude.ai desktop session (or any MCP client) can
+`scripts/mcp_server.py` exposes your local `.finance/`
+data as MCP tools (read tools plus write tools), so a claude.ai desktop session (or any MCP client) can
 see your numbers without a terminal — the structural gap the no-terminal
 claude.ai/Cowork paths otherwise hit (no CSV import, no local database, no
 bank sync at all).
 
 ## Read vs. write
 
-Read tools never write. The few write tools follow the skill's
-dry-run-first contract: `commit_import` refuses unless you pass the exact
+Read tools never write. These tools write: `commit_import`, `add_account`, `add_transaction`, `assert_balance`, `set_category_rule`, `remove_category_rule`, `apply_category_rules` (preview unless `dry_run=False`), `set_transaction_category`, `onboard_step`.
+`account_id` is optional for import and add-transaction when only one account exists, and accounts must exist
+before any write. Imports follow a dry-run-first contract: `commit_import` refuses unless you pass the exact
 `to_import` count that `import_preview` just reported, so an import can't
 be committed blind. `import_preview` and `commit_import` only read files
 inside the project directory (or `FINANCE_IMPORT_DIR`), never return raw
@@ -18,8 +19,8 @@ file contents, and preview never copies the file into `.finance/originals/`.
 ## Requirements
 
 - Python 3.10+
-- `pip install "finance-assistant[mcp]"` (or `pip install "mcp>=2.0.0"`
-  alongside the base install)
+- The MCP package in the skill's own virtualenv (created by `install.sh`):
+  `~/.claude/skills/finance-assistant/.venv/bin/python -m pip install "mcp>=2.0.0"`
 
 ## Claude Desktop config
 
@@ -27,7 +28,7 @@ file contents, and preview never copies the file into `.finance/originals/`.
 {
   "mcpServers": {
     "finance-assistant": {
-      "command": "python3",
+      "command": "/path/to/finance-assistant/.venv/bin/python",
       "args": ["/path/to/finance-assistant/scripts/mcp_server.py"],
       "env": {"FINANCE_PROJECT_DIR": "/path/to/your/project"}
     }
@@ -65,7 +66,7 @@ empty store there.
 ## Running it
 
 ```bash
-python3 scripts/mcp_server.py
+.venv/bin/python scripts/mcp_server.py
 ```
 
 Runs over stdio, the standard MCP transport — configure your MCP client

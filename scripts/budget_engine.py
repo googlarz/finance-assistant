@@ -90,6 +90,9 @@ def create_budget(
             "savings": round(income_target * 0.20, 2),
         }
 
+    # A new budget must show what was already spent in its period
+    budget["actuals"] = _ledger_actuals(year, month)
+
     # Dual-write: upsert category rows to SQLite, then write JSON backup
     if _db_available():
         try:
@@ -97,26 +100,54 @@ def create_budget(
             month_key = f"{year}-{month:02d}" if month else str(year)
             limits = budget.get("category_limits", {})
             with get_conn() as conn:
+                # Replace the period's rows so removed limits don't linger
+                conn.execute("DELETE FROM budget_categories WHERE month = ?", (month_key,))
                 for cat, limit_val in limits.items():
                     conn.execute(
                         """INSERT INTO budget_categories
                            (month, category, limit_amount, actual_amount, currency)
-                           VALUES (?, ?, ?, 0, ?)
-                           ON CONFLICT(month, category) DO UPDATE SET
-                               limit_amount = excluded.limit_amount,
-                               currency = excluded.currency""",
+                           VALUES (?, ?, ?, 0, ?)""",
                         (month_key, cat, float(limit_val), currency),
                     )
         except Exception as exc:
             import sys
             print(f"Warning: budget SQLite write failed (JSON backup still saved): {exc}", file=sys.stderr)
 
+    month_key = f"{year}-{month:02d}" if month else str(year)
+    for cat, data in budget["actuals"].items():
+        update_actual(month_key, cat, data["spent"])
+
     save_json(get_budget_path(year, month), budget)
     return budget
 
 
 def get_budget(year: int, month: Optional[int] = None) -> Optional[dict]:
-    """Load budget. Reads from SQLite if available, reconstructs dict; else JSON."""
+    """Load a budget. Actuals are always recomputed from the transaction ledger."""
+    budget = _load_budget(year, month)
+    if budget:
+        budget["actuals"] = _ledger_actuals(year, month)
+    return budget
+
+
+def _ledger_actuals(year: int, month: Optional[int] = None, account_id: str = "all") -> dict:
+    totals = get_transaction_totals(account_id=account_id, year=year, month=month)
+    return {
+        cat: {
+            "spent": data.get("expense", 0.0),
+            "earned": data.get("income", 0.0),
+            "count": data.get("count", 0),
+        }
+        for cat, data in totals.items()
+    }
+
+
+def _load_budget(year: int, month: Optional[int] = None) -> Optional[dict]:
+    """Stored budget settings. JSON holds the full budget (method, income target);
+    the SQLite rows only carry limits, so they are used when there is no JSON.
+    """
+    stored = load_json(get_budget_path(year, month))
+    if stored:
+        return stored
     if _db_available():
         try:
             from db import get_conn
@@ -127,10 +158,6 @@ def get_budget(year: int, month: Optional[int] = None) -> Optional[dict]:
                 ).fetchall()
             if rows:
                 limits = {r["category"]: r["limit_amount"] for r in rows}
-                actuals = {
-                    r["category"]: {"spent": r["actual_amount"], "earned": 0.0, "count": 0}
-                    for r in rows
-                }
                 currency = rows[0]["currency"] if rows else "EUR"
                 return {
                     "year": year,
@@ -139,12 +166,11 @@ def get_budget(year: int, month: Optional[int] = None) -> Optional[dict]:
                     "currency": currency,
                     "income_target": 0.0,
                     "category_limits": limits,
-                    "actuals": actuals,
                 }
         except Exception as exc:
             import sys
-            print(f"Warning: budget SQLite read failed, falling back to JSON: {exc}", file=sys.stderr)
-    return load_json(get_budget_path(year, month))
+            print(f"Warning: budget SQLite read failed: {exc}", file=sys.stderr)
+    return None
 
 
 def update_actual(month: str, category: str, amount: float) -> bool:
@@ -178,6 +204,9 @@ def get_variance(month: str) -> list[dict]:
     """Return limit vs actual per category for a month key ('YYYY-MM' or 'YYYY').
     Reads from SQLite if available, else falls back to get_budget_variance.
     """
+    parts = month.split("-")
+    year = int(parts[0])
+    m = int(parts[1]) if len(parts) > 1 else None
     if _db_available():
         try:
             from db import get_conn
@@ -186,6 +215,16 @@ def get_variance(month: str) -> list[dict]:
                     "SELECT * FROM budget_categories WHERE month = ? ORDER BY category",
                     (month,),
                 ).fetchall()
+            rows = [dict(r) for r in rows]
+            stored = load_json(get_budget_path(year, m))
+            if stored:
+                # Stored counters go stale after deletions: any category the
+                # ledger has, or had at the last sync, takes the ledger value.
+                ledger = _ledger_actuals(year, m)
+                known = set(ledger) | set(stored.get("actuals", {}))
+                for r in rows:
+                    if r["category"] in known:
+                        r["actual_amount"] = ledger.get(r["category"], {}).get("spent", 0.0)
             return [
                 {
                     "category": r["category"],
@@ -203,10 +242,7 @@ def get_variance(month: str) -> list[dict]:
         except Exception as exc:
             import sys
             print(f"Warning: budget variance SQLite read failed, falling back to JSON: {exc}", file=sys.stderr)
-    # JSON fallback: parse the month key
-    parts = month.split("-")
-    year = int(parts[0])
-    m = int(parts[1]) if len(parts) > 1 else None
+    # JSON fallback
     result = get_budget_variance(year, m)
     cats = result.get("categories", {})
     return [
@@ -222,19 +258,11 @@ def update_budget_actuals(
     account_id: str = "all",
 ) -> dict:
     """Refresh actuals from transaction log (all accounts by default). Returns updated budget."""
-    budget = get_budget(year, month)
+    budget = _load_budget(year, month)
     if not budget:
         return {"error": f"No budget found for {year}" + (f"-{month:02d}" if month else "")}
 
-    totals = get_transaction_totals(account_id=account_id, year=year, month=month)
-    actuals = {}
-    for cat, data in totals.items():
-        actuals[cat] = {
-            "spent": data.get("expense", 0.0),
-            "earned": data.get("income", 0.0),
-            "count": data.get("count", 0),
-        }
-
+    actuals = _ledger_actuals(year, month, account_id)
     budget["actuals"] = actuals
     budget["last_refreshed"] = datetime.now().isoformat()
 
@@ -243,6 +271,17 @@ def update_budget_actuals(
     # forever once the DB was active, even though get_budget()'s SQLite branch
     # reads from that exact column and prefers it over JSON.
     month_key = f"{year}-{month:02d}" if month else str(year)
+    if _db_available():
+        try:
+            from db import get_conn
+            with get_conn() as conn:
+                # Categories whose transactions are all gone must drop to zero
+                conn.execute(
+                    "UPDATE budget_categories SET actual_amount = 0 WHERE month = ?", (month_key,)
+                )
+        except Exception as exc:
+            import sys
+            print(f"Warning: budget actuals reset failed: {exc}", file=sys.stderr)
     for cat, data in actuals.items():
         update_actual(month_key, cat, data.get("spent", 0.0))
 
@@ -258,7 +297,7 @@ def refresh_budgets(dates) -> None:
         except ValueError:
             continue
         for month in (m, None):
-            if get_budget(y, month):
+            if _load_budget(y, month):
                 update_budget_actuals(y, month)
 
 

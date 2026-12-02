@@ -8,12 +8,12 @@ from __future__ import annotations
 from typing import Optional
 
 try:
-    from transaction_logger import auto_categorize, TRANSACTION_SCHEMA, ALL_CATEGORIES
+    from transaction_logger import auto_categorize, is_own_transfer, TRANSACTION_SCHEMA, ALL_CATEGORIES
     from csv_importer import TRANSFER_CATEGORIES, _YNAB_TRANSFER_PAYEE_PREFIX, SOURCE_CATEGORY_MAP
 except ImportError:
     import os, sys
     sys.path.insert(0, os.path.dirname(__file__))
-    from transaction_logger import auto_categorize, TRANSACTION_SCHEMA, ALL_CATEGORIES
+    from transaction_logger import auto_categorize, is_own_transfer, TRANSACTION_SCHEMA, ALL_CATEGORIES
     from csv_importer import TRANSFER_CATEGORIES, _YNAB_TRANSFER_PAYEE_PREFIX, SOURCE_CATEGORY_MAP
 
 
@@ -75,6 +75,9 @@ def normalize_transactions(
         source_category = (raw.get("source_category") or "").strip()
         if not txn_type:
             txn_type = _detect_transfer_type(raw, source_format)
+        # Sign-derived parser types (OFX) don't outrank an explicit own-account wording.
+        if txn_type in (None, "", "income", "expense") and is_own_transfer(description, payee):
+            txn_type = "transfer"
         if not txn_type:
             txn_type = "income" if amount > 0 else "expense"
 

@@ -84,13 +84,12 @@ def test_delete_all_removes_rotated_logs(tmp_path, monkeypatch):
 def test_doctor_checks(monkeypatch):
     from scripts import doctor
     names = {c["name"]: c for c in doctor.run_checks()}
-    assert "Network (requests)" in names
-    assert "pip install" in doctor._check_cryptography()["message"] or doctor._check_cryptography()["status"] == "ok"
+    assert "Dependencies" in names
     assert "3.10" in names["Python version"]["message"]
     import os
-    monkeypatch.setattr(os.path, "isdir", lambda p: False)
+    monkeypatch.setattr(os.path, "isfile", lambda p: False)
     c = doctor._check_locales_submodule()
-    assert c["status"] == "warn" and "git submodule update --init" in c["message"]
+    assert c["status"] == "fail" and "git submodule update --init" in c["message"]
 
 
 def test_install_sh():

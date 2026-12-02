@@ -192,7 +192,8 @@ If the user is privacy-motivated (raises it, or asks where data goes), be precis
 
 - `show my finance profile` -> `display_profile()`
 - `what do you know about me` -> `display_profile()` in plain language
-- `delete my finance profile` -> confirm, then `delete_profile()`
+- `delete my finance profile` -> confirm, then `delete_profile()` (removes the profile only; accounts, transactions, originals and the audit log stay)
+- `delete all my data` -> run `python3 skill.py --wipe-all` (names the project directory, lists what would go and marks files "shared by all projects", e.g. `~/.finance/inbox`; deletes nothing), show the list, and only after an explicit yes run it with `--confirm` (add `--backup-first` to back up first; the backup is read back before anything is deleted). If the project has no `.finance/`, it refuses unless `--shared-only` is added, which removes only the shared files
 
 ### Help and discovery
 
@@ -216,7 +217,7 @@ If the user is privacy-motivated (raises it, or asks where data goes), be precis
 - `same as before` / `same parameters` / `repeat with X` → resolved via `session_memory.get_last_query()`
 - `alert me when [metric] reaches [value]` → `threshold_alerts.set_threshold()`
 - `show my milestones` / `thresholds` → list configured thresholds via `threshold_alerts.get_thresholds()`
-- `connect bank` → GoCardless setup flow (get API key at bankaccountdata.gocardless.com)
+- `connect bank` → GoCardless setup flow. Works only with an existing GoCardless Bank Account Data account; GoCardless has closed new signups.
 - `sync transactions` / `sync bank` → pull latest from all linked banks via `bank_sync.sync_all()`
 - `show linked banks` → list connected accounts + last sync time via `bank_sync.list_linked_accounts()`
 - `disconnect [bank]` → revoke access and purge stored data via `bank_sync.revoke_access()`
@@ -228,8 +229,8 @@ If the user is privacy-motivated (raises it, or asks where data goes), be precis
 - `update exchange rates` / `sync rates` → refresh cached FX rates via `currency.sync_exchange_rates()` (explicit, opt-in — see §3a on network calls)
 - `find my subscriptions` / `subscription radar` → detect recurring charges via `subscription_detector.detect_subscriptions()`
 - `I cancelled [subscription]` / `flag [subscription] as cancelled` → `subscription_actions.set_action()` records the cancellation date; a later charge on it surfaces as a "zombie subscription" alert via `subscription_actions.still_charging_after_flag()`
-- `back up my data` → `python3 skill.py --backup` (encrypted archive, iCloud Drive by default)
-- `restore my backup` → `python3 skill.py --backup-restore` (refuses to overwrite in place)
+- `back up my data` → `python3 skill.py --backup` (encrypted archive in `~/Documents` by default; passphrase from `FINANCE_PASSPHRASE`, otherwise a terminal prompt)
+- `restore my backup` → `python3 skill.py --backup-restore <path>` (the path is required; refuses to overwrite in place)
 - `show the audit log` / `what changed today` → `audit_log.read_recent()` / `format_audit()` — before/after values for every mutation
 - `check in on me automatically` / `set up a weekly digest` → `python3 skill.py --setup-digest` (launchd, macOS-only — sends an OS notification, no Claude session required); tell the user plainly if they're not on macOS this path isn't available yet
 - `export my transactions` / `give me a CSV (or Excel) of my spending` → `python3 skill.py --export csv|xlsx [--year N] [--account ID] [--out PATH]` (CSV opens in Excel; xlsx needs the optional `openpyxl`; existing files are never overwritten)
@@ -238,7 +239,7 @@ If the user is privacy-motivated (raises it, or asks where data goes), be precis
 - `how can I lower my tax this year` / `year-end tax moves` → `python3 skill.py --tax-outlook [--year N]` (`tax_optimizer.get_tax_action_summary`)
 - `prepare my tax brief` / `brief for my accountant` → `python3 skill.py --tax-brief [--year N]`
 - After a FIRE, debt-payoff, rent-vs-buy or savings-goal scenario, offer follow-ups with `whatif_engine.generate_variants(type, inputs, result)` + `format_variants(...)`; run the chosen one with `apply_variant(...)` (Python API, no CLI flag)
-- `watch my inbox folder` → `python3 skill.py --setup-watcher` — auto-processes files dropped into `.finance/inbox/`
+- `watch my inbox folder` → `python3 skill.py --setup-watcher` — detects and previews files dropped into `.finance/inbox/` and notifies you; nothing is imported until you say yes
 - `undo that import` / `that import was wrong` → `transaction_logger.delete_import(import_ref)` — the last import's result carries `import_ref`
 - `delete that transaction` → `transaction_logger.delete_transaction(account_id, txn_id)`
 - After importing a large batch of historical transactions (e.g. 1+ years), offer to backfill the net worth chart: `net_worth_engine.backfill_net_worth_history(months=N)` — derives monthly snapshots from account balances + transaction history (cash accounts only; never overwrites a real snapshot). Say plainly that these are derived estimates, not exact historical readings.
@@ -363,9 +364,9 @@ Route flexibly. Modes can overlap.
 | Monte Carlo Simulator | monte carlo / simulate / probability / what are my chances / simulate my FIRE plan / what's the probability I reach my goal | runs `monte_carlo.simulate()` for the relevant scenario; returns distribution + success probability |
 | Subscription Radar | subscriptions, recurring charges, zombie subscription | Detect recurring charges, flag as cancelled, alert if still charging after |
 
-## MCP Server (read-only)
+## MCP Server
 
-`scripts/mcp_server.py` exposes import preview, totals, budget variance, net worth, and tax summary as MCP tools for claude.ai desktop / any MCP client — see `docs/MCP.md`. Requires Python 3.10+ and the optional `mcp` dependency. Read-only: nothing it exposes writes to `.finance/`.
+`scripts/mcp_server.py` exposes import preview, totals, budget variance, net worth, tax summary, capital gains and reconciliation checks as MCP tools for claude.ai desktop / any MCP client — see `docs/MCP.md`. Requires Python 3.10+ and the optional `mcp` dependency. These tools write to `.finance/`: `commit_import`, `add_account`, `add_transaction`, `assert_balance`, `set_category_rule`, `remove_category_rule`, `apply_category_rules` (preview unless `dry_run=False`), `set_transaction_category`, `onboard_step`. `account_id` is optional for import and add-transaction when only one account exists; `get_totals` defaults to all accounts.
 
 ## CLI Usage
 
@@ -378,18 +379,19 @@ Finance Assistant can be used directly from the terminal without Claude:
 | `python3 skill.py --install` | Register this clone as a skill (symlink into ~/.claude/skills/) |
 | `python3 skill.py --doctor` | Run health checks on your setup (Python version, dependencies, DB, locales) |
 | `python3 skill.py --demo` | Seed illustrative sample data and open a demo dashboard at `~/.finance/dashboard_demo.html` |
-| `python3 skill.py --wipe-demo` | Remove all seeded demo data (accounts, transactions, goals, debts, holding, profile) — safe no-op if none exists |
+| `python3 skill.py --wipe-demo` | Remove all seeded demo data (accounts, transactions, goals, debts, holding, profile, demo snapshots) — safe no-op if none exists |
 | `python3 skill.py --dashboard` | Generate interactive dashboard from your real data at `~/.finance/dashboard.html` |
 | `python3 skill.py --sync-prices [--force]` | Refresh live stock/crypto prices for portfolio holdings (Yahoo Finance + CoinGecko) |
 | `python3 skill.py --sync-rates` | Refresh cached FX rates (Frankfurter/ECB) — explicit network call, not automatic |
 | `python3 skill.py --subscriptions` | List detected recurring charges |
 | `python3 skill.py --flag-subscription <name>` | Mark a subscription as cancelled, for zombie-charge detection |
 | `python3 skill.py --backup` | Create an encrypted backup archive |
-| `python3 skill.py --backup-restore` | Restore from an encrypted backup (refuses to overwrite in place) |
+| `python3 skill.py --backup-restore <path>` | Restore from an encrypted backup (refuses to overwrite in place) |
 | `python3 skill.py --audit` | Show the append-only audit log of recent data mutations |
 | `python3 skill.py --digest` | Run the weekly digest once, immediately (macOS notification) |
 | `python3 skill.py --setup-digest [--day N] [--time HH:MM]` | Install a recurring weekly digest via launchd (macOS-only) |
-| `python3 skill.py --setup-watcher` | Auto-process files dropped into `.finance/inbox/` via launchd (macOS-only) |
+| `python3 skill.py --setup-watcher` | Detect and preview files dropped into `.finance/inbox/` via launchd (macOS-only); never imports by itself |
+| `python3 skill.py --wipe-all [--backup-first] [--confirm] [--shared-only]` | List everything a full wipe removes (project directory named, shared files labelled); deletes only with `--confirm`; `--shared-only` is required when the project has no `.finance/` |
 | `python3 skill.py --household` | Shared household expense summary |
 | `python3 skill.py --debt-strategy [--extra N]` | Avalanche vs snowball payoff comparison |
 | `python3 skill.py --locale-stats` | Locale usage telemetry |
@@ -438,7 +440,7 @@ Use the repo helpers instead of hand-waving.
 | encrypted backup | `scripts/backup.py` | create/restore an encrypted archive; restore refuses to overwrite in place |
 | audit log | `scripts/audit_log.py` | append-only before/after record of every mutation; `read_recent()` / `format_audit()` |
 | weekly digest | `scripts/weekly_digest.py` | launchd-scheduled (macOS-only) — runs without a Claude session, sends an OS notification |
-| inbox watcher | `scripts/inbox_scanner.py` | launchd-watched (macOS-only) `.finance/inbox/` folder — auto-processes dropped files |
+| inbox watcher | `scripts/inbox_scanner.py` | launchd-watched (macOS-only) `.finance/inbox/` folder — previews dropped files, never imports them by itself |
 
 > **Correcting import mistakes:** `transaction_logger.delete_transaction(account_id, txn_id)` removes a single wrongly-imported row. To undo an entire bad import in one call, use `transaction_logger.delete_import(import_ref)` — every non-dry-run `import_file()`/`ingest_extracted()` call returns `result['import_ref']`, which tags every transaction it created. `transaction_logger.unlink_transfer_pair(account_id, txn_id, year)` clears a wrongly-linked transfer pair without deleting either leg.
 
@@ -483,19 +485,21 @@ For budget questions:
 - Debt figures ("mortgage balance €180,000 at 3.2%")
 - Any structured financial numbers in a message
 
+Accounts must exist before any write: create the account first (`add_account`). Users with older data under `default` need an account with id `default`. Statement imports are the exception to saving without asking: they always need a preview and one yes (see below).
+
 Save first, then answer. Tell the user what was saved in one short line (e.g. "Saved: 1 transaction (groceries €50)."), then continue.
 
 When the user provides a CSV, MT940, OFX, PDF, or image file:
 1. Detect format with `import_router.py`
-2. **Preserve the original** — `import_file()` copies it to `~/.finance/originals/YYYY-MM-DD_HH-MM-SS_<filename>` before parsing (default on). Mention this to the user: "Original saved to ~/.finance/originals/". To skip: pass `keep_original=False`.
+2. **Preserve the original** — `import_file()` copies it to the project's `.finance/originals/YYYY-MM-DD_HH-MM-SS_<filename>` before parsing (default on). Mention this to the user: "Original saved to .finance/originals/". To skip: pass `keep_original=False`.
 3. **For Mint/Monarch/YNAB files, call `import_file(..., route_by_account=True)`** so each row lands in the account it actually belongs to instead of the one target account. Check the dry-run result:
    - `result["unmapped_accounts"]` present → some source account names don't match an existing Finance Assistant account. STOP before committing. Show the names and ask: create matching accounts, map each name to an existing account, or accept the fallback (unmapped rows land on the account_id you passed in — same caveat as `multi_account_warning` below).
    - `result["multi_account_warning"]` present (can appear alongside routing, e.g. if account resolution is skipped) → same hard-stop as before: show `multi_account_warning["source_accounts"]` and ask import-anyway / filter-to-one-account / split-by-account. Never commit a multi-account file silently.
-4. Parse and show preview (first 5-10 transactions)
-5. Otherwise import immediately — do not ask for confirmation unless there are >100 transactions or duplicate risk
-6. Auto-categorize using `transaction_normalizer.py`. Rows whose source category is a known transfer signal (Monarch `Transfer`/`Credit Card Payment`/`Balance Adjustments`, YNAB `Transfer : <Account>` payee) are typed `transfer` automatically and excluded from income/spending — no action needed.
+4. Run the import with `dry_run=True` and show `result["summary"]["text"]` (plus the first 5-10 transactions)
+5. Always ask for one yes, whatever the size, and only then commit with `dry_run=False`
+6. Auto-categorize using `transaction_normalizer.py`. Transfers between the user's own accounts are typed `transfer` (excluded from income and spending); known source categories (Monarch `Transfer`/`Credit Card Payment`/`Balance Adjustments`, YNAB `Transfer : <Account>` payee) are typed that way automatically, and any other own-account transfer should be retyped `transfer`.
 7. Deduplicate against existing transactions
-8. Update account balance and budget actuals
+8. An import does not change the account balance (use `assert_balance` to record a statement balance). Budget actuals are computed from transactions when read.
 9. **After a Mint/Monarch/YNAB import that used `route_by_account=True`, offer to link matching transfer legs**: `transfer_matcher.link_tier2_transfers(year)` finds transfer-typed rows in different accounts that are the *unique* match for each other within a settlement window and records the pairing (`transfer_peer_id`) — it never changes a row's type, only links two rows already typed `transfer`. Report how many pairs it found; a leg with no unique match just stays unlinked (nothing to ask the user about).
 
 **Retroactively finding missed transfers in existing data:** if the user asks to clean up old imports ("did any of my old transactions get miscounted as income?", "find transfers in my history"), use `transfer_matcher.retro_type_transfers(year)`. It defaults to preview (`dry_run=True`) — show the candidate pairs it found (amount, dates, accounts, descriptions) and ask before applying. This is a heuristic match (amount/date/account, no category signal — legacy data doesn't have it), so **always preview and confirm with the user before calling it with `dry_run=False`**. Never chain preview→apply automatically.
@@ -503,7 +507,7 @@ When the user provides a CSV, MT940, OFX, PDF, or image file:
 **LLM-native fallback — handle ANY format.** If `import_file()` returns a dict with `needs_llm_extraction: True`, no built-in parser matched (unusual bank, foreign layout, copy-pasted table, scanned PDF, screenshot). Do NOT tell the user it's unsupported. Instead:
 1. Read the content yourself: use `result["raw_text"]` if present; if `result["source"] == "image"`, vision-read the file at `result["file_path"]`.
 2. Extract every transaction into a list of dicts matching `result["schema"]` (date `YYYY-MM-DD`, `amount` negative=out/positive=in, `description`, optional `payee`/`currency`). Skip headers, totals, and running-balance rows.
-3. Call `llm_import.ingest_extracted(rows, account_id, currency, dry_run=True)` to preview, show the user the first 5-10, then `dry_run=False` to commit. The extracted rows go through the same sanitize → normalize → categorize → dedupe pipeline as every other import — no special trust.
+3. Call `llm_import.ingest_extracted(rows, account_id, currency, dry_run=True)` to preview, show the user the first 5-10, show `summary.text`, get one yes, then `dry_run=False` to commit. The extracted rows go through the same sanitize → normalize → categorize → dedupe pipeline as every other import — no special trust.
 This is what makes the skill work with any statement format, not just the 14 bundled parsers.
 
 ### Tax What-If Comparisons
@@ -618,25 +622,25 @@ When the user runs encrypt or decrypt commands:
 
 ### Open Banking (GoCardless)
 
-Finance Assistant supports read-only bank sync via GoCardless (Nordigen) — free tier covers 2000+ EU/UK banks via PSD2.
+Finance Assistant supports read-only bank sync via GoCardless (Nordigen) — EU/UK banks via PSD2. Works only with an existing GoCardless Bank Account Data account; GoCardless has closed new signups.
 
 Security properties:
 - GoCardless API credentials (Secret ID + Secret Key) are encrypted at rest with Fernet AES before saving to `.finance/bank_sync/credentials.enc`
-- IBANs are **never stored in full** — only the last 4 digits are retained
+- Bank sync keeps only the last 4 digits of an IBAN (imported statement copies can contain full account numbers)
 - Access is **read-only**: no payments, transfers, or write operations are possible
 - Access can be revoked at any time with `disconnect [bank]` — this calls `DELETE /requisitions/{id}/` and purges all local GoCardless data
 - Short-lived access tokens (24h) are cached in plain JSON (`.finance/bank_sync/token_cache.json`) — not a long-lived secret
 - Nothing is uploaded: all sync data stays in `.finance/bank_sync/` on the user's machine
 
 Setup flow:
-1. Create a free account at bankaccountdata.gocardless.com → get Secret ID + Secret Key
+1. In your existing GoCardless account (bankaccountdata.gocardless.com), get the Secret ID + Secret Key
 2. `connect bank` → calls `bank_sync.setup_credentials()` then `create_requisition()`
 3. Open the consent link in browser to grant read-only access
 4. `sync transactions` → calls `bank_sync.sync_all()`
 
 State the privacy line in the first session:
 
-`Your data lives on your machine in .finance/ — nothing is uploaded (a few opt-in price/rate lookups send only tickers or currency codes). You can encrypt it, export it, or delete it completely at any time. I never store bank credentials, card numbers, IBANs, or government IDs.`
+`Your data lives on your machine in .finance/ — nothing is uploaded (a few opt-in price/rate lookups send only tickers or currency codes). You can encrypt it, export it, or delete it completely at any time. I never ask for bank passwords, card numbers, or government IDs; statements you import are kept as copies and can contain account numbers such as IBANs.`
 
 ### Additional Tools
 

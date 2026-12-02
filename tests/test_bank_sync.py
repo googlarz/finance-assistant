@@ -532,3 +532,11 @@ class TestGetSyncStatus:
         assert status["status"] == "ready"
         assert status["last_synced"] == synced_at
         assert status["accounts"][0]["institution"] == "Sparkasse"
+
+
+@pytest.fixture(autouse=True)
+def _registered_accounts(isolated_finance_dir):
+    """Writes are only allowed into registered accounts."""
+    from account_manager import add_account
+    for account_id in ['fa-acc', 'checking']:
+        add_account({"id": account_id, "name": account_id, "type": "checking"})

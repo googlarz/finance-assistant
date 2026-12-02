@@ -11,13 +11,17 @@ import os
 # Ensure scripts/ is on the path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "scripts"))
 
+if __name__ == "__main__":
+    from venv_bootstrap import use_skill_venv
+    use_skill_venv(os.path.dirname(os.path.realpath(__file__)))
+
 from profile_manager import get_profile, display_profile
 from onboarding import (
     is_onboarding_complete, get_current_step, get_step_prompt,
     get_resume_message, get_completion_message, get_onboarding_state,
 )
 
-__version__ = "4.3.0"
+__version__ = "4.4.0"
 
 _timeline_ctx: dict = {}
 
@@ -473,6 +477,8 @@ Getting started
   (no flags)            Run a session (the default — same as talking to Claude)
   --demo                Try it with realistic sample data
   --wipe-demo           Remove the sample data
+  --wipe-all            List everything a full wipe would remove (deletes nothing)
+    [--backup-first [--to PATH]] --confirm   Back up, then delete it all
   --doctor              Verify your setup and report problems
   --version             Print version
   --help, -h            Show this help
@@ -495,6 +501,7 @@ Money
   --subscriptions                   Detected recurring charges
   --flag-subscription / --mark-subscription <name>   Track one to cancel
   --backup / --backup-restore       Encrypted backup of .finance/
+                                    (passphrase: FINANCE_PASSPHRASE or terminal prompt)
   --audit                           Show the change audit log
 
 Alerts & automation
@@ -609,6 +616,10 @@ if __name__ == "__main__":
         from backup import cli_restore
         cli_restore(sys.argv)
         sys.exit(0)
+
+    if "--wipe-all" in sys.argv:
+        from data_safety import cli_wipe
+        sys.exit(cli_wipe(sys.argv))
 
     if "--debt-strategy" in sys.argv:
         _setup_db()
@@ -880,8 +891,16 @@ if __name__ == "__main__":
                 f"Removed {removed['accounts']} demo account(s), "
                 f"{removed['transactions']} transaction(s), "
                 f"{removed['goals']} goal(s), {removed['debts']} debt(s), "
-                f"{removed['holdings']} holding(s)."
+                f"{removed['holdings']} holding(s), "
+                f"{removed['snapshots']} net worth snapshot(s)."
             )
+            if removed["mixed_snapshots_removed"]:
+                print(f"{removed['mixed_snapshots_removed']} of the removed snapshot(s) also included "
+                      "your real accounts. They were derived history; ask Claude to backfill net "
+                      "worth history to rebuild them from your transactions.")
+            if removed["mixed_snapshots_kept"]:
+                print(f"Kept {removed['mixed_snapshots_kept']} net worth snapshot(s) that also "
+                      "include your real data (their totals still count the demo values).")
             if removed["profile_reset"]:
                 print("Demo profile reset — ready for real onboarding.")
         except Exception as exc:

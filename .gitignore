@@ -2,6 +2,7 @@
 .taxde_profile.json
 .taxde-updates/
 .finance/
+.venv/
 __pycache__/
 *.py[cod]
 *.egg-info/

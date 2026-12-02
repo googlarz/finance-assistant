@@ -10,7 +10,8 @@ Usage:
     python3 skill.py --backup --to /path/file.enc
     python3 skill.py --backup-restore /path/file.enc
 
-Passphrase is read from terminal (getpass). NOT logged. NOT stored.
+Passphrase is read from FINANCE_PASSPHRASE, else prompted in a terminal (getpass).
+NOT printed. NOT logged. NOT stored.
 """
 
 from __future__ import annotations
@@ -50,12 +51,26 @@ def _resolve_target(to: Optional[str]) -> Path:
     return p
 
 
+def _has_terminal() -> bool:
+    return sys.stdin is not None and sys.stdin.isatty()
+
+
 def _read_passphrase(confirm: bool) -> str:
+    from data_safety import PASSPHRASE_ENV, _check_passphrase_strength
+    from_env = os.environ.get(PASSPHRASE_ENV)
+    if from_env:
+        if confirm:
+            _check_passphrase_strength(from_env)
+        return from_env
+    if not _has_terminal():
+        raise ValueError(
+            f"No passphrase available and no terminal to ask for one. "
+            f"Set {PASSPHRASE_ENV} in your shell environment and run again."
+        )
     p1 = getpass.getpass("Passphrase: ")
     if not p1:
         raise ValueError("Passphrase cannot be empty.")
     if confirm:
-        from data_safety import _check_passphrase_strength
         _check_passphrase_strength(p1)  # creating a backup: reject weak passphrases
         p2 = getpass.getpass("Confirm passphrase: ")
         if p1 != p2:
@@ -63,17 +78,16 @@ def _read_passphrase(confirm: bool) -> str:
     return p1
 
 
+def _archive_files(source_dir: Path) -> list[Path]:
+    return [p for p in sorted(source_dir.rglob("*"))
+            if not p.is_dir() and p.suffix not in (".tmp", ".lock")]  # skip transient files
+
+
 def _create_archive(source_dir: Path) -> bytes:
-    """Create an in-memory tar.gz of `source_dir`. Skips .tmp and audit logs
-    over the recent slice (keeps the latest 50 entries only)."""
+    """Create an in-memory tar.gz of `source_dir` (without .tmp/.lock files)."""
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for path in sorted(source_dir.rglob("*")):
-            if path.is_dir():
-                continue
-            # Skip transient files
-            if path.suffix in (".tmp", ".lock"):
-                continue
+        for path in _archive_files(source_dir):
             # Skip the inbox originals — they're stored elsewhere by default
             # but if they're in source_dir, they bloat the backup
             try:
@@ -86,13 +100,14 @@ def _create_archive(source_dir: Path) -> bytes:
 
 def _encrypt_bytes(plaintext: bytes, passphrase: str) -> bytes:
     """Encrypt with Fernet, prefixing the 16-byte salt."""
-    from data_safety import _derive_fernet_key, _CRYPTO_AVAILABLE
+    from data_safety import _CRYPTO_AVAILABLE
     if not _CRYPTO_AVAILABLE:
         raise RuntimeError(
             "Encrypted backup requires the 'cryptography' package. "
             "Install with: pip install cryptography"
         )
     from cryptography.fernet import Fernet
+    from data_safety import _derive_fernet_key
     salt = os.urandom(16)
     key = _derive_fernet_key(passphrase, salt)
     fernet = Fernet(key)
@@ -100,13 +115,36 @@ def _encrypt_bytes(plaintext: bytes, passphrase: str) -> bytes:
 
 
 def _decrypt_bytes(ciphertext: bytes, passphrase: str) -> bytes:
-    from data_safety import _derive_fernet_key, _CRYPTO_AVAILABLE
+    from data_safety import _CRYPTO_AVAILABLE
     if not _CRYPTO_AVAILABLE:
         raise RuntimeError("Decryption requires the 'cryptography' package.")
     from cryptography.fernet import Fernet
+    from data_safety import _derive_fernet_key
     salt, payload = ciphertext[:16], ciphertext[16:]
     key = _derive_fernet_key(passphrase, salt)
     return Fernet(key).decrypt(payload)
+
+
+def verify_backup(path: str, passphrase: str, source_dir: Optional[Path] = None) -> Optional[str]:
+    """Read a backup back: decrypt it, read every archived file and check that every
+    file of source_dir (default: the active .finance/) is in it. Returns an error
+    message, or None if the backup is good."""
+    from finance_storage import get_finance_dir
+    src = source_dir or get_finance_dir()
+    try:
+        plaintext = _decrypt_bytes(Path(path).read_bytes(), passphrase)
+        with tarfile.open(fileobj=io.BytesIO(plaintext), mode="r:gz") as tar:
+            names = set()
+            for member in tar.getmembers():
+                if member.isfile():
+                    tar.extractfile(member).read()
+                names.add(member.name)
+    except Exception as exc:
+        return f"Backup could not be read back ({type(exc).__name__}: {exc}); it is not safe to rely on."
+    missing = [p for p in _archive_files(src) if str(p.relative_to(src.parent)) not in names]
+    if missing:
+        return f"Backup is missing {len(missing)} file(s), e.g. {missing[0]}; it is not safe to rely on."
+    return None
 
 
 # ── Public API ───────────────────────────────────────────────────────────────
@@ -120,7 +158,7 @@ def create_backup(
 
     Args:
         to: 'default' | 'icloud' | absolute path
-        passphrase: if None, reads interactively
+        passphrase: if None, FINANCE_PASSPHRASE or an interactive prompt
         source_dir: defaults to the active .finance/ directory
 
     Returns dict with path, size_bytes, and a one-line confirmation.
@@ -139,7 +177,10 @@ def create_backup(
     target.parent.mkdir(parents=True, exist_ok=True)
 
     if passphrase is None:
-        passphrase = _read_passphrase(confirm=True)
+        try:
+            passphrase = _read_passphrase(confirm=True)
+        except (ValueError, EOFError) as exc:
+            return {"error": str(exc) or "No passphrase entered."}
 
     try:
         archive = _create_archive(src)
@@ -197,7 +238,10 @@ def restore_backup(
         return {"error": f"Backup file not found: {src}"}
 
     if passphrase is None:
-        passphrase = _read_passphrase(confirm=False)
+        try:
+            passphrase = _read_passphrase(confirm=False)
+        except (ValueError, EOFError) as exc:
+            return {"error": str(exc) or "No passphrase entered."}
 
     try:
         ciphertext = src.read_bytes()

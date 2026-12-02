@@ -512,3 +512,11 @@ def test_load_donation_summary_excludes_transfers():
 
     result = _load_donation_summary("default", 2026)
     assert result["total"] == 50.0
+
+
+@pytest.fixture(autouse=True)
+def _registered_accounts(isolated_finance_dir):
+    """Writes are only allowed into registered accounts."""
+    from account_manager import add_account
+    for account_id in ['default']:
+        add_account({"id": account_id, "name": account_id, "type": "checking"})

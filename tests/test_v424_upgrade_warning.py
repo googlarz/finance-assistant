@@ -1,4 +1,5 @@
 """v4.2.4: warn when a re-import may overlap rows stored by an older version."""
+import pytest
 import os
 import tempfile
 
@@ -46,3 +47,11 @@ def test_warns_on_opposite_sign_same_amount(isolated_finance_dir):
 def test_empty_description_outside_range_ignored(isolated_finance_dir):
     _seed(date="2024-03-01", amount=-3.0, description="")
     assert "warnings" not in _import(CSV)
+
+
+@pytest.fixture(autouse=True)
+def _registered_accounts(isolated_finance_dir):
+    """Writes are only allowed into registered accounts."""
+    from account_manager import add_account
+    for account_id in ['checking']:
+        add_account({"id": account_id, "name": account_id, "type": "checking"})
