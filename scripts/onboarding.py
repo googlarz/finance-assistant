@@ -371,7 +371,42 @@ def get_step_value_preview(step: str, data: dict) -> str:
     """
     profile = get_profile() or {}
     base = _step_value_preview_inner(step, data, profile)
+    confirm = _save_confirmation(step, data, profile)
+    if confirm:
+        base = f"{confirm}\n{base}"
     return _append_coach_nudge(base, profile)
+
+
+def _save_lines(step: str, data: dict, profile: dict) -> list[str]:
+    """Human-readable 'field: value' lines for the numeric fields about to be saved."""
+    cur = (data.get("currency") or profile.get("meta", {}).get("primary_currency") or "EUR")
+    lines: list[str] = []
+    if step == "employment" and data.get("gross_annual"):
+        lines.append(f"gross annual income: {cur} {_fmt(data['gross_annual'])}")
+    elif step == "housing" and data.get("monthly_cost"):
+        lines.append(f"monthly housing cost: {cur} {_fmt(data['monthly_cost'])}")
+    elif step == "goals":
+        for g in data.get("goals") or []:
+            if g.get("target_amount"):
+                lines.append(f"{g.get('name', 'goal')} target: {cur} {_fmt(g['target_amount'])}")
+    elif step == "debts":
+        for d in data.get("debts") or []:
+            line = f"{d.get('name', 'debt')}: balance {cur} {_fmt(d.get('balance', 0))}"
+            if d.get("rate"):
+                line += f", rate {d['rate'] * 100:g}%"
+            lines.append(line)
+    elif step == "investments":
+        for i in data.get("investments") or []:
+            if i.get("value"):
+                lines.append(f"{i.get('name', 'investment')}: value {cur} {_fmt(i['value'])}")
+    elif step == "tax" and data.get("steuerklasse"):
+        lines.append(f"tax class: {data['steuerklasse']}")
+    return lines
+
+
+def _save_confirmation(step: str, data: dict, profile: dict) -> str:
+    lines = _save_lines(step, data, profile)
+    return f"I will save: {'; '.join(lines)} — OK?" if lines else ""
 
 
 def _step_value_preview_inner(step: str, data: dict, profile: dict) -> str:
@@ -537,6 +572,145 @@ def parse_step_response(step: str, user_text: str, locale: str = "de") -> dict:
     return {"raw": text}
 
 
+# ── Number scanning ───────────────────────────────────────────────────────────
+# One scanner for every step: finds each number once, reads thousands separators,
+# currency and k/tsd, and labels it money / percent / non-money (age, duration,
+# year, room count) plus an explicit per-month / per-year marker if there is one.
+# Parsers never guess: anything unclear goes back as needs_confirmation.
+
+_NUM = r"\d{1,3}(?:[.,]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d+)?"
+_CUR = r"(?:€|£|\$|zł|(?:eur|euros?|gbp|usd|chf|pln|pounds?|dollars?)(?![a-z]))"
+_CAND_RE = re.compile(
+    r"(?<![\w.])(?<!\d,)"
+    r"(?:(?P<pre>" + _CUR + r")\s*)?"
+    r"(?P<num>" + _NUM + r")"
+    r"(?P<k>\s*(?:k|tsd\.?|tausend|thousand))?"
+    r"(?![\w])"
+    r"(?:\s*(?P<post>" + _CUR + r"))?",
+    re.I,
+)
+_CUR_CODES = {
+    "€": "EUR", "eur": "EUR", "euro": "EUR", "euros": "EUR",
+    "£": "GBP", "gbp": "GBP", "pound": "GBP", "pounds": "GBP",
+    "$": "USD", "usd": "USD", "dollar": "USD", "dollars": "USD",
+    "chf": "CHF", "zł": "PLN", "pln": "PLN",
+}
+_PERCENT_AFTER = re.compile(r"\s*(?:%|percent|per\s?cent|prozent|procent|pct\b)", re.I)
+_UNIT_AFTER = re.compile(
+    r"\s*-?\s*(?:bed(?:room)?s?|br|rooms?|zimmer|zi|kids?|children|kinder|people|"
+    r"persons?|sqm|m2|qm|sq\.?\s?m|square)(?![a-z])", re.I)
+_AGE_AFTER = re.compile(
+    r"\s*-?\s*(?:years?|yrs?|y\.?o\.?|y/o|jahre[n]?|jährig\w*|jahr|j\.|lata|lat|ans|jaar)(?![a-z])",
+    re.I)
+_DURATION_AFTER = re.compile(
+    r"\s*-?\s*(?:months?|monate[n]?|monat|mon\.|weeks?|wochen?|days?|tage[n]?)(?![a-z])", re.I)
+_AGE_BEFORE = re.compile(
+    r"(?:\bage[d]?|\balter|\bi'?m|\bi am|\bich bin|\bmam|\bik ben)\s*[:=]?\s*$", re.I)
+_YEAR_BEFORE = re.compile(
+    r"(?:\b(?:since|seit|in|ab|until|bis|by|von|from|year|jahr|vor|end of|ende)\s+|"
+    r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec|januar|februar|märz|"
+    r"mai|juni|juli|okt|dez)[a-zä]*\.?\s*)$", re.I)
+_MONTH_AFTER = re.compile(
+    r"\b(?:month(?:ly)?|mo|monat(?:lich)?|monatl|mtl|mth)\b", re.I)
+_YEAR_AFTER = re.compile(
+    r"\b(?:year(?:ly)?|yr|annum|annual(?:ly)?|pa|jahr(?:es)?|jährlich|jaehrlich|jährl|"
+    r"jahresgehalt|jahresbrutto)\b|\bp\.a\.", re.I)
+_MONTH_BEFORE = re.compile(
+    r"(?:monthly|monatlich|monatl\.?|mtl\.?|per month|pro monat|every month|jeden monat)\W*$", re.I)
+_YEAR_BEFORE_MARK = re.compile(
+    r"(?:annual(?:ly)?|yearly|jährlich|jaehrlich|jahres\w*|per year|pro jahr)\W*$", re.I)
+_AT_BEFORE = re.compile(r"(?:\bat|@)\s*$", re.I)
+
+
+def _to_float(tok: str) -> float:
+    """'1,200' / '1.200' / '1.200,50' / '1,200.50' / '22.9' / '5,5' -> float."""
+    has_dot, has_comma = "." in tok, "," in tok
+    if has_dot and has_comma:
+        dec = "." if tok.rfind(".") > tok.rfind(",") else ","
+        thou = "," if dec == "." else "."
+        return float(tok.replace(thou, "").replace(dec, "."))
+    sep = "." if has_dot else "," if has_comma else None
+    if sep is None:
+        return float(tok)
+    parts = tok.split(sep)
+    if len(parts) > 2:
+        return float(tok.replace(sep, ""))
+    head, tail = parts
+    if len(tail) == 3 and 1 <= len(head) <= 3 and head != "0":
+        return float(head + tail)
+    return float(head + "." + tail)
+
+
+def _clean_num(v: float):
+    v = round(float(v), 2)
+    return int(v) if v == int(v) else v
+
+
+def _fmt(v: float) -> str:
+    v = _clean_num(v)
+    return f"{v:,}" if isinstance(v, int) else f"{v:,.2f}"
+
+
+def _scan_numbers(text: str) -> list[dict]:
+    """Every number in text with kind: money | percent | nonmoney (age, duration, year,
+    room/people count), its currency, k-suffix and per-month/per-year marker."""
+    found = []
+    for m in _CAND_RE.finditer(text):
+        try:
+            value = _to_float(m.group("num"))
+        except ValueError:
+            continue
+        cur_tok = (m.group("pre") or m.group("post") or "").lower()
+        currency = _CUR_CODES.get(cur_tok)
+        has_k = bool(m.group("k"))
+        if has_k:
+            value *= 1000
+        strong = bool(currency or has_k)
+        before, after = text[:m.start()], text[m.end():]
+        c = {"value": value, "raw": m.group(0).strip(), "currency": currency,
+             "strong": strong, "kind": "money", "period": None,
+             "start": m.start(), "end": m.end()}
+        if _PERCENT_AFTER.match(after):
+            c["kind"] = "percent"
+        elif has_k and m.group("num") == "401":
+            c["kind"] = "nonmoney"  # US "401k" retirement plan, not 401,000
+        elif not strong:
+            plain = m.group("num")
+            if (_UNIT_AFTER.match(after) or _AGE_AFTER.match(after)
+                    or _DURATION_AFTER.match(after)
+                    or (value <= 120 and _AGE_BEFORE.search(before))
+                    or (re.fullmatch(r"(?:19[5-9]|20\d)\d", plain) and _YEAR_BEFORE.search(before))):
+                c["kind"] = "nonmoney"
+        if c["kind"] == "money":
+            c["period"] = _period_of(before, after)
+        found.append(c)
+    return found
+
+
+def _period_of(before: str, after: str) -> str | None:
+    """'month' / 'year' if a marker sits next to the number, else None."""
+    win = re.split(r"\d", after[:25])[0]
+    hits = [(mm.start(), "month") for mm in _MONTH_AFTER.finditer(win)]
+    hits += [(mm.start(), "year") for mm in _YEAR_AFTER.finditer(win)]
+    if hits:
+        return min(hits)[1]
+    tail = re.split(r"\d", before[-25:])[-1]
+    if _MONTH_BEFORE.search(tail):
+        return "month"
+    if _YEAR_BEFORE_MARK.search(tail):
+        return "year"
+    return None
+
+
+def _confirmation(field: str, question: str, options: list | None = None, **partial) -> dict:
+    """Parse result for an ambiguous number: nothing is saved until the user answers.
+    options are ready-to-save data dicts for complete_step()."""
+    out = dict(partial)
+    out.update({"needs_confirmation": True, "field": field, "question": question,
+                "options": options or []})
+    return out
+
+
 def _parse_basics(text: str, lower: str) -> dict:
     result: dict[str, Any] = {}
 
@@ -581,30 +755,41 @@ def _parse_employment(text: str, lower: str) -> dict:
     elif re.search(r'\b(retired|rentner|pension)\b', lower):
         result["employment_type"] = "retired"
 
-    # Gross income — match €65k, €65,000, 65k, 65000, £80k, $90k, 80.000
-    amount_match = re.search(
-        r'(?:[€£$]|eur|gbp|usd)?\s*'
-        r'(\d{1,3}(?:[.,]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)\s*'
-        r'(k|tsd\.?|thousand)?'
-        r'(?:\s*(?:euro|euros|EUR|GBP|USD|CHF|PLN))?'
-        r'(?:\s*/?\s*(?:year|yr|p\.a\.|pa|annual|jährlich))?',
-        lower
-    )
-    if amount_match:
-        raw = amount_match.group(1).replace(",", "").replace(".", "")
-        # Handle European decimal: 65.000 → 65000
-        if "." in amount_match.group(1) and amount_match.group(1).count(".") == 1:
-            parts = amount_match.group(1).split(".")
-            if len(parts[1]) == 3:
-                raw = amount_match.group(1).replace(".", "")
-        try:
-            val = float(raw)
-            if amount_match.group(2):  # k / tsd
-                val *= 1000
-            if val > 0:
-                result["gross_annual"] = int(val)
-        except ValueError:
-            pass
+    # Gross income: ages, durations and years are skipped; a per-month marker is x12;
+    # a bare small number or several different amounts are asked about, never guessed.
+    cands = [c for c in _scan_numbers(text) if c["kind"] == "money" and c["value"] > 0]
+    use = [c for c in cands if c["strong"] or c["period"]] or cands
+    currency = next((c["currency"] for c in use if c["currency"]), None)
+    if currency:
+        result["currency"] = currency
+    annual = {}
+    for c in use:
+        annual.setdefault(_clean_num(c["value"] * 12 if c["period"] == "month" else c["value"]), c)
+    if len(annual) > 1:
+        listed = " and ".join(c["raw"] for c in annual.values())
+        return _confirmation(
+            "gross_annual",
+            f"I found more than one amount ({listed}). Which one is your gross annual income?",
+            [{"label": f"{_fmt(v)} per year", "data": {**result, "gross_annual": v}} for v in annual],
+            **{k: v for k, v in result.items()})
+    if annual:
+        (val, c), = annual.items()
+        if c["period"] is None and c["value"] < 12000:
+            v = c["value"]
+            if v < 1000 and not c["strong"]:
+                q = (f"Did you mean a gross annual income of {_fmt(v * 1000)}? '{c['raw']}' on its own "
+                     "could also be an age or a monthly figure. Please give the exact amount and "
+                     "whether it is per month or per year.")
+                opts = [{"label": f"{_fmt(v * 1000)} per year",
+                         "data": {**result, "gross_annual": _clean_num(v * 1000)}}]
+            else:
+                q = (f"Is {_fmt(v)} your gross income per year, or per month "
+                     f"(which would be {_fmt(v * 12)} per year)?")
+                opts = [{"label": f"{_fmt(v)} per year", "data": {**result, "gross_annual": _clean_num(v)}},
+                        {"label": f"{_fmt(v)} per month ({_fmt(v * 12)} per year)",
+                         "data": {**result, "gross_annual": _clean_num(v * 12)}}]
+            return _confirmation("gross_annual", q, opts, **result)
+        result["gross_annual"] = val
 
     if not result:
         return {"needs_clarification": True, "question": "Are you employed, self-employed, or freelance? And roughly what's your gross annual income?"}
@@ -623,24 +808,31 @@ def _parse_housing(text: str, lower: str) -> dict:
     elif re.search(r'\b(own(er)?|eigentuemer|eigentümer|bought|freehold)\b', lower):
         result["housing_type"] = "own"
 
-    # Monthly cost
-    cost_match = re.search(
-        r'(?:[€£$])?\s*(\d{1,3}(?:[.,]\d{3})+|\d+)'
-        r'\s*(?:[€£$])?\s*(?:/\s*(?:month|mo|monat))?',
-        lower
-    )
-    if cost_match:
-        raw = cost_match.group(1).replace(",", "").replace(".", "")
-        if "." in cost_match.group(1):
-            parts = cost_match.group(1).split(".")
-            if len(parts[1]) == 3:
-                raw = cost_match.group(1).replace(".", "")
-        try:
-            val = int(raw)
-            if 100 <= val <= 20000:
-                result["monthly_cost"] = val
-        except ValueError:
-            pass
+    # Monthly cost: per-year amounts are divided by 12; implausible or competing
+    # numbers are asked about, never guessed.
+    cands = [c for c in _scan_numbers(text) if c["kind"] == "money" and c["value"] > 0]
+    use = [c for c in cands if c["strong"] or c["period"]] or cands
+    monthly = {}
+    for c in use:
+        monthly.setdefault(_clean_num(c["value"] / 12 if c["period"] == "year" else c["value"]), c)
+    if len(monthly) > 1:
+        listed = " and ".join(c["raw"] for c in monthly.values())
+        return _confirmation(
+            "monthly_cost",
+            f"I found more than one amount ({listed}). Which one is your monthly housing cost?",
+            [{"label": f"{_fmt(v)} per month",
+              "data": {**{k: x for k, x in result.items()}, "monthly_cost": v}} for v in monthly],
+            **result)
+    if monthly:
+        (val, c), = monthly.items()
+        if 100 <= val <= 20000:
+            result["monthly_cost"] = val
+        else:
+            return _confirmation(
+                "monthly_cost",
+                f"Is {c['raw']} your housing cost per month? {_fmt(val)} a month looks unusual "
+                "(for example a total mortgage or a price rather than the monthly payment).",
+                [], **result)
 
     # City — common pattern: "in Berlin", "in Munich", "in London"
     city_match = re.search(r'\bin\s+([A-Z][a-zA-Zä-üÄ-Ü\s\-]+?)(?:\s*[,\.€£$\d]|$)', text)
@@ -715,23 +907,20 @@ def _parse_goals(text: str, lower: str) -> dict:
     result: dict[str, Any] = {}
     goals = []
 
-    # Amount: €10k, €3,000, 10000
-    amounts = re.findall(
-        r'(?:[€£$])?\s*(\d{1,3}(?:[.,]\d{3})*|\d+)\s*(k|tsd\.?)?'
-        r'\s*(?:euro|euros|EUR|GBP|USD)?',
-        lower
-    )
-    parsed_amounts = []
-    for raw, suffix in amounts:
-        raw_clean = raw.replace(",", "").replace(".", "")
-        try:
-            val = float(raw_clean)
-            if suffix:
-                val *= 1000
-            if val >= 100:
-                parsed_amounts.append(int(val))
-        except ValueError:
-            pass
+    # Target amount: €10k, €3,000, 10000. Years, durations, percentages and per-month
+    # amounts are not targets; small bare numbers are ignored; several amounts are asked.
+    target_cands = [c for c in _scan_numbers(text)
+                    if c["kind"] == "money" and c["period"] is None
+                    and (c["strong"] or c["value"] >= 100)]
+    distinct = {}
+    for c in target_cands:
+        distinct.setdefault(_clean_num(c["value"]), c)
+    if len(distinct) > 1:
+        listed = " and ".join(c["raw"] for c in distinct.values())
+        return _confirmation(
+            "target_amount",
+            f"I found more than one amount ({listed}). Which one is the target for this goal?")
+    parsed_amounts = list(distinct)
 
     # Timeline: "by end of year", "in 8 months", "by Dec 2025"
     timeline_match = re.search(
@@ -763,12 +952,34 @@ def _parse_goals(text: str, lower: str) -> dict:
     return result
 
 
+def _split_segments(text: str, extra: str = "") -> list[str]:
+    """Split a list answer on commas/'and'/'und', but not inside 1,200 or 5,5."""
+    return re.split(r",\s+|,(?!\d)|;|\s+and\s+|\s+und\s+" + extra, text)
+
+
+def _segment_name(seg: str, cands: list[dict]) -> str:
+    """Segment text without its numbers, currency and 'at'/'@' filler."""
+    out, pos = [], 0
+    for c in sorted(cands, key=lambda c: c["start"]):
+        out.append(seg[pos:c["start"]])
+        pos = c["end"]
+        m = _PERCENT_AFTER.match(seg[pos:])
+        if m:
+            pos += m.end()
+    out.append(seg[pos:])
+    name = re.sub(r"(?:\bat\b|@|\bzu\b|\bmit\b)", " ", " ".join(out), flags=re.I)
+    name = re.sub(r"[^\w\s\-äöüÄÖÜß]", " ", name)
+    return " ".join(name.split()).title()[:40]
+
+
 def _parse_debts(text: str, lower: str) -> dict:
     """Parse debt information from user response."""
     result: dict[str, Any] = {}
 
-    # Check for "no debts" / "debt free" / "skip"
-    if re.search(r'\b(no debts?|debt.?free|skip|none|nothing)\b', lower):
+    # Check for "no debts" / "debt free" / "skip" / "no thanks"
+    if (re.search(r'\b(no debts?|debt.?free|skip|none|nothing|no thanks|nein danke|'
+                  r'keine schulden|schuldenfrei)\b', lower)
+            or re.fullmatch(r'\s*(?:no|nope|nein|nee)\W*', lower)):
         result["no_debts"] = True
         return result
 
@@ -776,48 +987,15 @@ def _parse_debts(text: str, lower: str) -> dict:
 
     # Common debt type patterns
     debt_type_map = {
-        r'\bcredit\s*card\b': "credit_card",
-        r'\bmortgage\b': "mortgage",
-        r'\bstudent\s*(?:loan|debt)\b': "student_loan",
-        r'\bcar\s*loan\b': "loan",
-        r'\boverdraft\b': "overdraft",
-        r'\b(?:personal\s*)?loan\b': "loan",
+        r'\bcredit\s*card\b|\bkreditkarte\b': "credit_card",
+        r'\bmortgage\b|\bhypothek\b|\bbaufinanzierung\b': "mortgage",
+        r'\bstudent\s*(?:loan|debt)\b|\bstudienkredit\b|\bbaf[öo]g\b': "student_loan",
+        r'\bcar\s*loan\b|\bautokredit\b|\bkfz-kredit\b': "loan",
+        r'\boverdraft\b|\bdispo\b|\büberziehung\b': "overdraft",
+        r'\b(?:personal\s*)?loan\b|\b(?:ratenkredit|kredit|darlehen)\b': "loan",
     }
 
-    # Rate patterns: "18%", "at 18", "18 percent"
-    def _extract_rate(context: str) -> float | None:
-        m = re.search(r'(?:at\s+)?(\d+(?:\.\d+)?)\s*(?:%|percent)', context)
-        if m:
-            return float(m.group(1)) / 100
-        return None
-
-    # Balance patterns: reuse employment amount regex logic
-    def _extract_balance(context: str) -> float | None:
-        m = re.search(
-            r'(?:[€£$])?\s*(\d{1,3}(?:[.,]\d{3})*|\d+)\s*(k|tsd\.?)?',
-            context
-        )
-        if m:
-            raw = m.group(1).replace(",", "").replace(".", "")
-            if "." in m.group(1):
-                parts = m.group(1).split(".")
-                if len(parts[1]) == 3:
-                    raw = m.group(1).replace(".", "")
-            try:
-                val = float(raw)
-                if m.group(2):
-                    val *= 1000
-                if val > 0:
-                    return val
-            except ValueError:
-                pass
-        return None
-
-    # Try to parse each debt mention
-    # Split by commas or "and" to handle multiple debts
-    segments = re.split(r',\s*|\s+and\s+', text)
-
-    for segment in segments:
+    for segment in _split_segments(text):
         seg_lower = segment.lower().strip()
         if not seg_lower:
             continue
@@ -826,31 +1004,64 @@ def _parse_debts(text: str, lower: str) -> dict:
         debt_name = None
 
         for pattern, dtype in debt_type_map.items():
-            if re.search(pattern, seg_lower):
+            m = re.search(pattern, seg_lower)
+            if m:
                 debt_type = dtype
-                # Capitalize first match as name
-                m = re.search(pattern, seg_lower)
-                if m:
-                    debt_name = m.group(0).strip().title()
+                debt_name = m.group(0).strip().title()
                 break
 
         if debt_name is None and not re.search(r'\d', seg_lower):
             continue  # Skip segments with no debt type and no number
 
+        cands = _scan_numbers(segment)
+        rates = [c for c in cands if c["kind"] == "percent"]
+        # a bare number right after "at"/"@" is probably a rate, but we do not guess
+        guesses = [c for c in cands if c["kind"] == "money" and not c["strong"]
+                   and c["value"] <= 100 and _AT_BEFORE.search(segment[:c["start"]])]
+        money = [c for c in cands if c["kind"] == "money" and c not in guesses]
+        balances = {}
+        for c in money:
+            if c["period"] is None:
+                balances.setdefault(_clean_num(c["value"]), c)
+
+        if guesses:
+            g = guesses[0]
+            return _confirmation(
+                "debts",
+                f"In '{segment.strip()}', is {g['raw']} an interest rate ({g['raw']}% a year)? "
+                "Please confirm the rate and tell me the balance you owe.")
+        if len(balances) > 1:
+            listed = " and ".join(c["raw"] for c in balances.values())
+            return _confirmation(
+                "debts", f"In '{segment.strip()}' I found more than one amount ({listed}). "
+                "Which one is the balance you still owe?")
+        if len({_clean_num(c["value"]) for c in rates}) > 1 or any(c["value"] > 100 for c in rates):
+            return _confirmation(
+                "debts", f"I could not read one clear interest rate in '{segment.strip()}'. "
+                "What is the yearly rate, in percent?")
+
+        balance = float(next(iter(balances))) if balances else None
+        rate = round(rates[0]["value"] / 100, 6) if rates else None
+
+        if balance is None:
+            if debt_name is not None and (money or rate):
+                # only a payment or a rate, e.g. "credit card at 19%": no balance to save
+                return _confirmation(
+                    "debts", f"For '{segment.strip()}' I do not see what you still owe in total "
+                    "(a payment or a rate is not the balance). What is the current balance?")
+            if rate and debts and debts[-1]["rate"] == 0.0 and debt_name is None:
+                debts[-1]["rate"] = rate  # "credit card 3k, 18%"
+            continue
+
         if debt_name is None:
-            # Try to infer a name from the segment
-            debt_name = seg_lower.strip().title()[:40]
+            debt_name = _segment_name(segment, cands) or "Debt"
 
-        balance = _extract_balance(seg_lower)
-        rate = _extract_rate(seg_lower)
-
-        if balance or rate:
-            debts.append({
-                "name": debt_name,
-                "balance": balance or 0.0,
-                "rate": rate or 0.0,
-                "type": debt_type,
-            })
+        debts.append({
+            "name": debt_name,
+            "balance": balance,
+            "rate": rate or 0.0,
+            "type": debt_type,
+        })
 
     if debts:
         result["debts"] = debts
@@ -866,7 +1077,9 @@ def _parse_investments(text: str, lower: str) -> dict:
     result: dict[str, Any] = {}
 
     # Check for "nothing yet" / "none" / "skip"
-    if re.search(r'\b(nothing yet|no investments?|none|skip|not yet|just starting)\b', lower):
+    if (re.search(r'\b(nothing yet|no investments?|none|skip|not yet|just starting|no thanks|'
+                  r'nein danke|keine investitionen|noch nichts)\b', lower)
+            or re.fullmatch(r'\s*(?:no|nope|nein|nee)\W*', lower)):
         result["no_investments"] = True
         return result
 
@@ -886,28 +1099,8 @@ def _parse_investments(text: str, lower: str) -> dict:
         (r'\bbrokerage\b', "stock"),
     ]
 
-    def _extract_value(context: str) -> float | None:
-        m = re.search(
-            r'(?:[€£$])?\s*(\d{1,3}(?:[.,]\d{3})*|\d+)\s*(k|tsd\.?)?',
-            context
-        )
-        if m:
-            raw = m.group(1).replace(",", "").replace(".", "")
-            if "." in m.group(1):
-                parts = m.group(1).split(".")
-                if len(parts[1]) == 3:
-                    raw = m.group(1).replace(".", "")
-            try:
-                val = float(raw)
-                if m.group(2):
-                    val *= 1000
-                return val
-            except ValueError:
-                pass
-        return None
-
-    # Split by commas, "plus", "and"
-    segments = re.split(r',\s*|\s+plus\s+|\s+and\s+', text)
+    # Split by commas (not inside 1,200), "plus", "and"
+    segments = _split_segments(text, r"|\s+plus\s+")
 
     for segment in segments:
         seg_lower = segment.lower().strip()
@@ -931,7 +1124,22 @@ def _parse_investments(text: str, lower: str) -> dict:
                         inv_name = base
                 break
 
-        value = _extract_value(seg_lower)
+        money = [c for c in _scan_numbers(segment) if c["kind"] == "money"]
+        values = {}
+        for c in money:
+            if c["period"] is None:
+                values.setdefault(_clean_num(c["value"]), c)
+        if len(values) > 1:
+            listed = " and ".join(c["raw"] for c in values.values())
+            return _confirmation(
+                "investments", f"In '{segment.strip()}' I found more than one amount ({listed}). "
+                "Which one is the current value?")
+        if not values and money:
+            return _confirmation(
+                "investments", f"In '{segment.strip()}' I only see a per-month or per-year amount "
+                f"({money[0]['raw']}), which sounds like a contribution. What is the current value "
+                "of this investment (0 if you have not built it up yet)?")
+        value = float(next(iter(values))) if values else None
 
         # Only add if we found a known investment type
         if inv_type != "other" or value:
@@ -954,7 +1162,9 @@ def _parse_tax(text: str, lower: str, locale: str) -> dict:
 
     if locale == "de":
         # Steuerklasse 1–6
-        sk_match = re.search(r'(?:klasse|class|steuerklasse)?\s*([1-6])\b', lower)
+        # a digit only counts next to "Klasse"/"class"/"StKl", or as the whole answer
+        sk_match = (re.search(r'(?:klasse|class|stkl\.?)\s*([1-6])\b', lower)
+                    or re.fullmatch(r'\s*([1-6])\W*', lower))
         if sk_match:
             result["steuerklasse"] = int(sk_match.group(1))
         # Also match "Klasse IV" roman numeral
@@ -964,7 +1174,8 @@ def _parse_tax(text: str, lower: str, locale: str) -> dict:
             result["steuerklasse"] = roman_map.get(sk_roman.group(1).upper(), 1)
 
         # Kirchensteuer
-        if re.search(r'\b(no|ohne|kein[e]?)\s+kirchensteuer\b', lower):
+        if (re.search(r'\b(no|ohne|kein[e]?)\s+kirchensteuer\b', lower)
+                or re.search(r'kirchensteuer\W+(?:nein|no|keine?)\b', lower)):
             result["kirchensteuer"] = False
         elif re.search(r'\bkirchensteuer\b', lower):
             result["kirchensteuer"] = True
@@ -1041,21 +1252,41 @@ def _parse_tax(text: str, lower: str, locale: str) -> dict:
 def _parse_budget(text: str, lower: str) -> dict:
     result: dict[str, Any] = {}
 
-    if re.search(r'\b(yes|yeah|sure|ok|okay|sounds good|go ahead|use it|fine|perfect|great)\b', lower):
+    # "no problem" is consent; any other refusal ("nein danke", "no thanks", "not ok")
+    # is not, and an answer we cannot read is asked about, never taken as a yes.
+    cleaned = re.sub(r"\b(no problem|no worries|kein problem|nichts dagegen)\b", " ", lower)
+    refused = re.search(
+        r"\b(no|nein|nope|nee|nö|not|don'?t|dont|nicht|kein\w*|never)\b", cleaned)
+    leading_no = re.match(r"\s*(?:no|nein)\s*[,.;:!-]", cleaned)
+    method_named = re.search(r"\b(custom|zero.?based?|zero|envelope)\b", cleaned)
+    refused_hard = re.search(r"\b(not|don'?t|dont|nicht|never)\b", cleaned)
+    if refused and not (leading_no and method_named and not refused_hard):
+        return {
+            "needs_clarification": True, "declined": True, "confirmed": False,
+            "question": "No problem, I will not set a budget method yet. Would you rather use "
+                        "another one (zero-based, envelope, custom) or skip this step?",
+        }
+
+    if (re.search(r'\b(yes|yeah|sure|ok|okay|sounds good|go ahead|use it|fine|perfect|great|'
+                  r'ja|klar|gerne|passt|einverstanden|in ordnung)\b', cleaned)
+            or re.search(r'50\s*[/-]\s*30\s*[/-]\s*20', cleaned)):
         result["budget_method"] = "50-30-20"
         result["confirmed"] = True
-    elif re.search(r'\b(custom|adjust|change|different|own|modify)\b', lower):
+    elif re.search(r'\b(custom|adjust|change|different|own|modify)\b', cleaned):
         result["budget_method"] = "custom"
         result["confirmed"] = False
-    elif re.search(r'\b(zero.?based?|zero)\b', lower):
+    elif re.search(r'\b(zero.?based?|zero)\b', cleaned):
         result["budget_method"] = "zero-based"
         result["confirmed"] = True
-    elif re.search(r'\b(envelope)\b', lower):
+    elif re.search(r'\b(envelope)\b', cleaned):
         result["budget_method"] = "envelope"
         result["confirmed"] = True
     else:
-        result["budget_method"] = "50-30-20"
-        result["confirmed"] = True
+        return {
+            "needs_clarification": True, "confirmed": False,
+            "question": "Shall I use the 50/30/20 budget (needs/wants/savings), or would you "
+                        "prefer zero-based, envelope or custom?",
+        }
 
     return result
 
@@ -1066,8 +1297,13 @@ def complete_step(step: str, data: dict) -> dict:
     """
     Mark step as complete and save the data to the profile.
     Calls profile_manager to update the relevant fields.
-    Returns updated onboarding state.
+    Returns updated onboarding state; state["saved"] lists the numeric values written
+    ("field: value"). Data that still needs_confirmation is refused, never saved.
     """
+    if data.get("needs_confirmation"):
+        raise ValueError(
+            "Not saved: this answer still needs confirmation — ask the user: "
+            + str(data.get("question", "")))
     state = get_onboarding_state()
 
     # Save step data in state
@@ -1085,6 +1321,7 @@ def complete_step(step: str, data: dict) -> dict:
     _persist_to_engines(step, data)
 
     save_onboarding_state(state)
+    state["saved"] = _save_lines(step, data, get_profile() or {})
     return state
 
 
@@ -1174,7 +1411,9 @@ def _apply_step_to_profile(step: str, data: dict) -> None:
             updates.setdefault("employment", {})["type"] = data["employment_type"]
         if data.get("gross_annual"):
             updates.setdefault("employment", {})["annual_gross"] = data["gross_annual"]
-            updates.setdefault("employment", {})["currency"] = "EUR"
+            updates.setdefault("employment", {})["currency"] = (
+                data.get("currency")
+                or (get_profile() or {}).get("meta", {}).get("primary_currency") or "EUR")
         if updates:
             update_profile(updates)
 
@@ -1216,7 +1455,6 @@ def _apply_step_to_profile(step: str, data: dict) -> None:
         locale = data.get("locale", "de")
         if data.get("steuerklasse"):
             updates.setdefault("tax_profile", {})["tax_class"] = data["steuerklasse"]
-            updates.setdefault("employment", {})["type"] = updates.get("employment", {}).get("type")
         if "kirchensteuer" in data:
             updates.setdefault("tax_profile", {})["church_tax"] = data["kirchensteuer"]
         if data.get("bundesland"):

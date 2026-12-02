@@ -51,7 +51,7 @@ file contents, and preview never copies the file into `.finance/originals/`.
 | `add_account(name, type, currency, current_balance)` | write | `account_manager.add_account()` |
 | `add_transaction(date, amount, description, account_id, category, currency)` | write | `transaction_logger.add_transaction()` |
 | `assert_balance(account_id, balance, on)` | write | `reconciliation.assert_balance()` |
-| `onboard_step(step, answer)` | write | `onboarding.parse_step_response()` + `complete_step()` |
+| `onboard_step(step, answer, dry_run=false)` | write | `onboarding.parse_step_response()` + `complete_step()`; ambiguous numbers (`needs_confirmation`) are returned with a question and not saved; `dry_run` only returns the "I will save: … — OK?" line |
 
 ## Which `.finance/` directory
 

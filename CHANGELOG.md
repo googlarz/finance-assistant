@@ -1,5 +1,18 @@
 # Changelog
 
+## v4.4.1 — 2026-12-03
+
+### Fixed
+- **Onboarding no longer stores wrong numbers silently.** One number scanner now reads thousands separators (`1,200`, `1.200`, `£1,200`, `18k`), currency and rates (`%`, `percent`, `at`/`@`). `1200 at 19%` was read as 120; `£1,200 at 22.9%` became a balance of 1 and a debt called "200 At 22.9%"; `€10000` as a goal became 100, and `by 2027` could become the target.
+- An age (`34 years old`, `aged 34`, `Jahre`) or a count (`2 bedroom`, `3 kids`) is never money, so it can no longer be saved as salary. Per-month amounts (`per month`, `/mo`, `a month`, `monatlich`) are multiplied by 12 for annual income, and per-year rent is divided by 12. Employment currency is kept (GBP was saved as EUR).
+- The German tax step no longer erases the employment type, and a digit only counts as a Steuerklasse next to "Klasse"/"StKl" or as the whole answer ("Berlin, 2 Kinder" was class 2). "Kirchensteuer: nein" is no.
+- "nein danke", "no thanks", "not ok" and unreadable answers are no longer taken as consent to the 50/30/20 budget (they ask again). "no thanks"/"nein danke"/"keine Schulden" mean no debts or investments.
+
+### Changed
+- An ambiguous number (a bare `5000`, `65`, `34`, several amounts, a per-month figure where a balance is needed, a bare number after `at`) comes back as `needs_confirmation` with a plain-language question and ready-to-save options; nothing is saved and `complete_step()` refuses it with a `ValueError`.
+- `get_step_value_preview()` starts with "I will save: <field>: <value> — OK?" for numeric fields, and `complete_step()` returns the saved values in `state["saved"]`.
+- MCP `onboard_step` returns ambiguous answers unsaved and has an optional `dry_run` that only returns the "I will save" line.
+
 ## v4.4.0 — 2026-12-02
 
 ### Changed (breaking)

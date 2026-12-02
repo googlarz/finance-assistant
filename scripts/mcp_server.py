@@ -294,19 +294,27 @@ def get_capital_gains(year: int, locale: Optional[str] = None) -> dict:
 
 
 @mcp.tool()
-def onboard_step(step: str, answer: str) -> dict:
+def onboard_step(step: str, answer: str, dry_run: bool = False) -> dict:
     """Parse the user's free-text answer for a setup step (basics, employment,
     housing, goals, debts, investments, accounts, tax, budget), save it, and
-    return the parsed data plus what onboarding still needs."""
+    return the parsed data plus what onboarding still needs. An unclear answer
+    or an ambiguous number (needs_clarification / needs_confirmation, with a
+    question to ask) is returned without saving anything. With dry_run=true
+    nothing is saved either: it returns the parsed data and an 'I will save: ...
+    — OK?' line to read back to the user first."""
     if (blocked := _encrypted_block()):
         return blocked
     _setup_db()
-    from onboarding import complete_step, parse_step_response
+    from onboarding import (complete_step, get_step_value_preview,
+                            parse_step_response)
     parsed = parse_step_response(step, answer)
-    if parsed.get("needs_clarification"):
+    if parsed.get("needs_clarification") or parsed.get("needs_confirmation"):
         return parsed
+    if dry_run:
+        return {"parsed": parsed, "confirmation": get_step_value_preview(step, parsed)}
     state = complete_step(step, parsed)
-    return {"parsed": parsed, "completed_steps": state.get("completed_steps", [])}
+    return {"parsed": parsed, "completed_steps": state.get("completed_steps", []),
+            "saved": state.get("saved", [])}
 
 
 if __name__ == "__main__":

@@ -180,6 +180,8 @@ Collect naturally in small batches:
 - Housing (rent/own/mortgage)
 - What they're trying to accomplish — this often shapes everything
 
+Read every number back before saving it (`get_step_value_preview(step, parsed)` gives the "I will save: … — OK?" line); if the parser returns `needs_confirmation`, ask its `question` instead of saving, and never guess an age, a monthly vs. yearly amount or a bare number.
+
 State the privacy line once, briefly:
 
 > "I keep a private profile with just the essentials — no account numbers. You can delete everything with one command any time."
