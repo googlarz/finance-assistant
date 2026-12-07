@@ -59,6 +59,22 @@ def _save_cached_rates(rates: dict) -> None:
 
 # Frankfurter — free, no API key, ECB-sourced daily rates.
 _FRANKFURTER_URL = "https://api.frankfurter.app/latest?from=EUR"
+# Same response shape and ECB data from another host; only asked when
+# Frankfurter fails or returns an empty table.
+_FALLBACK_RATES_URL = "https://allratestoday.com/api/compat/frankfurter/latest?from=EUR"
+
+
+def _fetch_eur_rates(url: str) -> tuple[dict, Optional[str]]:
+    import urllib.request
+
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read())
+    rates = data.get("rates", {})
+    rates["EUR"] = 1.0
+    if len(rates) < 2:
+        raise ValueError("empty rate table in response")
+    return rates, data.get("date")
 
 
 def sync_exchange_rates() -> dict:
@@ -70,25 +86,21 @@ def sync_exchange_rates() -> dict:
     called automatically by convert()/get_exchange_rate(); a user/skill
     action triggers this, same as refreshing portfolio prices.
     """
-    import urllib.request
-
-    try:
-        req = urllib.request.Request(_FRANKFURTER_URL, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read())
-        rates = data.get("rates", {})
-        rates["EUR"] = 1.0
-        if len(rates) < 2:
-            return {"status": "failed", "error": "empty rate table in response"}
+    errors = []
+    for url in (_FRANKFURTER_URL, _FALLBACK_RATES_URL):
+        try:
+            rates, source_date = _fetch_eur_rates(url)
+        except Exception as exc:
+            errors.append(str(exc))
+            continue
         _save_cached_rates({"rates": rates})
         return {
             "status": "ok",
             "currencies": len(rates),
             "fetched_at": datetime.now().isoformat(),
-            "source_date": data.get("date"),
+            "source_date": source_date,
         }
-    except Exception as exc:
-        return {"status": "failed", "error": str(exc)}
+    return {"status": "failed", "error": "; ".join(errors)}
 
 
 def get_exchange_rate(

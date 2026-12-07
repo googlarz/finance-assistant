@@ -114,3 +114,24 @@ def test_sync_exchange_rates_reports_failure_without_crashing(isolated_finance_d
     # get_exchange_rate() must still work — falls back cleanly
     rate, confidence = get_exchange_rate("EUR", "USD")
     assert confidence == "fallback"
+
+
+def test_sync_exchange_rates_uses_second_source_when_frankfurter_fails(isolated_finance_dir, monkeypatch):
+    import urllib.request
+
+    seen = []
+
+    def fake_urlopen(req, timeout=10):
+        seen.append(req.full_url)
+        if "frankfurter.app" in req.full_url:
+            raise OSError("network unreachable")
+        return _FakeResponse({"date": "2026-08-21", "base": "EUR", "rates": {"USD": 1.12}})
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    result = sync_exchange_rates()
+    assert result["status"] == "ok"
+    assert result["source_date"] == "2026-08-21"
+    assert len(seen) == 2
+    rate, confidence = get_exchange_rate("EUR", "USD")
+    assert (rate, confidence) == (1.12, "cached")
