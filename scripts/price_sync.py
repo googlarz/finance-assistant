@@ -45,6 +45,8 @@ _COMMON_CRYPTO_IDS = {
     "BCH": "bitcoin-cash",
     "ATOM": "cosmos",
     "ALGO": "algorand",
+    "XNO": "nano",
+    "NANO": "nano",  # Nano's ticker before the XNO rename; some exchanges still list it
 }
 
 
