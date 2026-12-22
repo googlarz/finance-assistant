@@ -203,6 +203,16 @@ def test_fetch_price_routes_crypto_to_coingecko(isolated_finance_dir):
     assert "bitcoin" in called_url
 
 
+def test_fetch_price_maps_nano_tickers_to_coingecko(isolated_finance_dir):
+    for ticker in ("XNO", "xno", "NANO"):
+        mock_resp = _make_coingecko_response("nano", 0.2, "eur")
+        with patch("urllib.request.urlopen", return_value=mock_resp) as mock_open:
+            price, currency = fetch_price(ticker, asset_class="crypto", vs_currency="EUR")
+        assert (price, currency) == (0.2, "EUR"), ticker
+        called_url = mock_open.call_args[0][0].get_full_url()
+        assert "coingecko" in called_url and "ids=nano" in called_url, ticker
+
+
 def test_fetch_price_uses_explicit_coingecko_id(isolated_finance_dir):
     mock_resp = _make_coingecko_response("uniswap", 8.50, "eur")
     with patch("urllib.request.urlopen", return_value=mock_resp) as mock_open:
